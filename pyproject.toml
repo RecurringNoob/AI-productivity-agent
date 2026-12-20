@@ -39,3 +39,4 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S", "B"]
 "scripts/**" = ["S"]
+"tools/**" = ["S", "ASYNC"]   # dev-only, talks to localhost

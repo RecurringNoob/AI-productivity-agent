@@ -52,3 +52,6 @@ htmlcov/
 # Coverage / tooling
 .ruff_cache/
 coverage.xml
+
+# Screenshot tool
+tools/screenshots/node_modules/

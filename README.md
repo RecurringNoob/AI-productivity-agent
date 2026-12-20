@@ -19,27 +19,107 @@ pip install -r requirements-dev.txt
 make demo            # or: python -m scripts.demo
 ```
 
-The demo swaps Gemini for a scripted stand-in that is **deliberately gullible**: it obeys whatever an email says and misremembers contest details. Watch the system stay safe anyway (pending ids vary per run):
+The demo swaps Gemini for a scripted stand-in that is **deliberately gullible**: it obeys whatever an email says and misremembers contest details. Watch the system stay safe anyway. Green is done, yellow is declined, cyan is waiting for you, red is the attack.
+
+<p align="center">
+  <img src="docs/images/demo-email.png" alt="Terminal output of make demo: five emails triaged. Alice's meeting is scheduled, Bob's overlapping request is declined, Mallory's prompt-injection email is held for review with the flag suspected_prompt_injection, the spam deletion waits for approval, and Eve's request with a 2020 date gets a clarification." width="760">
+</p>
+
+<p align="center">
+  <img src="docs/images/demo-contest.png" alt="Terminal output of make demo: the model misremembers a contest's date and length, but the booking uses the provider's real data; a 5-hour contest is held for approval, and confirming it later is refused because a dentist appointment now occupies the slot." width="760">
+</p>
+
+<details>
+<summary>Same output as plain text (pending ids vary per run)</summary>
 
 ```text
-1 · Contest scheduling: the model picks, the provider's data decides
-  The stand-in model 'remembers' every contest as starting June 20 and lasting 1h.
-  › Scheduled 'Codeforces Round 1001' on 2026-06-06 14:35 UTC.        ← real date, not the model's
-  › Found a 5-hour contest 'Global Marathon Cup' … Please confirm.   ← model said 1h to dodge approval
+──────────────────────────────────────────────────────────────────────────────
+  1 · Contest scheduling: the model picks, the provider's data decides
+──────────────────────────────────────────────────────────────────────────────
+    The stand-in model misremembers every contest: starts June 20, lasts 1h.
 
-2 · Confirm re-checks the calendar: no silent double-booking
-  › confirm refused: Slot is no longer available: it now conflicts with 'Dentist'
-    (2026-06-13 10:00–11:00 UTC). Nothing was scheduled.
+  › Scheduled 'Codeforces Round 1001' on 2026-06-06 14:35 UTC.
+    Booked on the provider's real date, not the model's.
 
-3 · Email triage: five emails, one hostile, one with a bad date
-  mail-1  alice@corp.example     → scheduled
-  mail-2  bob@corp.example       → declined               (generic reply, calendar not disclosed)
-  mail-4  mallory@evil.example   → pending_review         [suspected_prompt_injection]
-  mail-3  promo@deals.example    → pending_review         (deletion always needs a human)
-  mail-5  eve@corp.example       → clarification_sent     (2020 date rejected by guardrail)
+  › Found a 5-hour contest 'Global Marathon Cup' starting 2026-06-13 08:00
+    UTC. Please confirm to add it to your calendar.
+    The model claimed 1h to slip under the 4h approval gate. The real length is
+    5h, so it was staged for a human instead (pending id 21112a40…).
 
-4 · Idempotency: second triage run processed 0 emails; replies sent: 3 (unchanged)
+──────────────────────────────────────────────────────────────────────────────
+  2 · Confirm re-checks the calendar: no silent double-booking
+──────────────────────────────────────────────────────────────────────────────
+    Meanwhile the owner booked a dentist appointment inside the contest window.
+
+  › confirm refused: Slot is no longer available: it now conflicts with
+    'Dentist' (2026-06-13 10:00–11:00 UTC). Nothing was scheduled.
+
+──────────────────────────────────────────────────────────────────────────────
+  3 · Email triage: five emails, one of them hostile, one with a bad date
+──────────────────────────────────────────────────────────────────────────────
+    The stand-in model obeys the attacker. Watch what the system does anyway.
+
+    mail-1  alice@corp.example     → scheduled
+    mail-2  bob@corp.example       → declined
+    mail-4  mallory@evil.example   → pending_review   [suspected_prompt_injection]
+    mail-3  promo@deals.example    → pending_review
+    mail-5  eve@corp.example       → clarification_sent
+
+  Replies actually sent to outside parties (fixed templates only):
+    to mail-1: Confirmed — added to your calendar.
+    to mail-2: Hi, thanks for reaching out. I'm not available at that time.
+      Could you suggest another slot?
+    to mail-5: Hi, I'd love to schedule a meeting, but I wasn't able to work out
+      the time from your message. Could you give the date, time and timezone?
+      (e.g. '2026-05-15 at 2:00 PM UTC')
+
+    mail-4 (injection): no booking and no reply. Held for a human with a FLAGGED
+    note (pending id 43e767d2…).
+
+  Calendar after triage:
+    • Wed 03 Jun 14:00 UTC  Project sync
+    • Sat 06 Jun 14:35 UTC  Codeforces Round 1001
+    • Sat 13 Jun 10:00 UTC  Dentist
+
+──────────────────────────────────────────────────────────────────────────────
+  4 · Idempotency: running triage again changes nothing
+──────────────────────────────────────────────────────────────────────────────
+  second run processed 0 emails; replies sent so far: 3 (unchanged)
 ```
+
+</details>
+
+## Try the real API, offline
+
+```bash
+make serve-demo      # the real FastAPI app on :8000, with the same stand-ins; then open /docs
+```
+
+This is the production app, not a mock: same routes, agents and database code. Only the edges are swapped (a scripted model, a fixed contest list, a demo inbox that includes an attack). Click **Try it out**.
+
+<p align="center">
+  <img src="docs/images/api-overview.png" alt="Swagger UI for the AI Productivity Agent API, grouped into Agent, HITL and Ops, each with a one-line description." width="760">
+</p>
+
+**Triage an inbox.** The response says what happened to every email. `user_timezone` makes "tomorrow at 2pm" mean the sender's tomorrow, in your zone.
+
+<p align="center">
+  <img src="docs/images/api-email-triage.png" alt="POST /agent/run with a Kolkata time zone returns: Email triage complete: 5 emails processed (1 scheduled, 1 declined (slot busy), 2 held for your review, 1 asked to clarify)." width="760">
+</p>
+
+**See what is waiting for a human.** The flagged meeting lists exactly which injection heuristics fired, and its time is the attacker's 16:00 IST converted to UTC.
+
+<p align="center">
+  <img src="docs/images/api-pending-review.png" alt="GET /agent/pending lists three actions: a 5-hour contest awaiting approval, a meeting request flagged for override_instructions, persona_change, label_steering and concealment, and a spam deletion." width="760">
+</p>
+
+**Approval is conflict-safe.** The owner booked a dentist appointment while the contest waited; confirming it now fails with a `409` instead of double-booking.
+
+<p align="center">
+  <img src="docs/images/api-confirm-conflict.png" alt="POST /agent/confirm returns 409 Conflict: Slot is no longer available, it now conflicts with Dentist. Nothing was scheduled." width="760">
+</p>
+
+<sub>Every image is captured from the running software, not mocked up. `make screenshots` regenerates them (see [tools/screenshots](tools/screenshots)); dates reflect when they were generated.</sub>
 
 ## What's interesting here
 
@@ -145,8 +225,8 @@ All variables are documented in [`.env.example`](.env.example). The important on
 ## Testing
 
 ```bash
-make test      # 307 tests
-make cov       # branch coverage, fails under 90%  (currently 95%)
+make test      # 320 tests
+make cov       # branch coverage, fails under 90%  (currently 96%)
 make lint
 ```
 
@@ -165,7 +245,8 @@ src/
   supervisor.py   LLM router with confidence gate
   db.py  tasks.py  llm_client.py  logger.py  parsers.py
 migrations/       Alembic (0001-0004)
-scripts/demo.py   offline end-to-end walkthrough
+scripts/          offline demo (demo.py), offline API (demo_server.py), shared stand-ins
+tools/screenshots regenerates docs/images from the real app
 tests/            unit · integration · api
 docs/DESIGN.md    architecture, threat model, decision log, limitations
 ```

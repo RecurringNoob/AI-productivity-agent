@@ -1,0 +1,10 @@
+{
+  "name": "screenshot-assets",
+  "private": true,
+  "description": "Offline assets for tools/screenshots (Swagger UI bundle and fonts). Dev-only.",
+  "devDependencies": {
+    "@fontsource/inter": "^5.0.0",
+    "@fontsource/jetbrains-mono": "^5.0.0",
+    "swagger-ui-dist": "^5.0.0"
+  }
+}
