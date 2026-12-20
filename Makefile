@@ -1,4 +1,4 @@
-.PHONY: help install lint fmt test cov run migrate demo docker clean
+.PHONY: help install lint fmt test cov run migrate demo serve-demo docker clean
 PY ?= python
 
 help:  ## list targets
@@ -27,6 +27,9 @@ run: migrate  ## start the API on :8000 (single worker, see docs/DESIGN.md)
 
 demo:  ## offline end-to-end walkthrough, no API key needed
 	$(PY) -m scripts.demo
+
+serve-demo:  ## the real API on :8000 with offline stand-ins; open /docs
+	$(PY) -m scripts.demo_server
 
 docker:  ## build and start with docker compose
 	docker compose up --build
