@@ -12,6 +12,8 @@ Confidence gate (Design Doc §8.1):
 """
 from __future__ import annotations
 
+from collections import Counter
+
 import structlog
 from langchain_core.language_models import BaseChatModel
 
@@ -33,6 +35,28 @@ ROUTING_SYSTEM_PROMPT = (
     "- GENERAL: Handles general questions, tasks, and anything else\n\n"
     "Return your classification with a confidence score (0.0 to 1.0)."
 )
+
+
+_ACTION_LABELS = {
+    "scheduled":          "scheduled",
+    "declined":           "declined (slot busy)",
+    "pending_review":     "held for your review",
+    "clarification_sent": "asked to clarify",
+    "flagged":            "flagged",
+    "logged":             "logged",
+    "failed":             "failed",
+}
+
+
+def summarize_email_report(report: list[dict]) -> str:
+    """One readable line describing what triage did, e.g. '1 scheduled, 2 held for your review'."""
+    if not report:
+        return "No emails to process."
+    counts = Counter(item["action"] for item in report)
+    parts = [f"{counts[a]} {label}" for a, label in _ACTION_LABELS.items() if counts.get(a)]
+    parts += [f"{n} {a}" for a, n in counts.items() if a not in _ACTION_LABELS]  # future-proof
+    total = len(report)
+    return f"Email triage complete: {total} email{'s' if total != 1 else ''} processed ({', '.join(parts)})."
 
 
 async def route(
@@ -128,7 +152,7 @@ async def dispatch(
     if agent_name == "EMAIL_AGENT" and email_agent is not None:
         result = await email_agent.run(user_input=user_input, user_timezone=user_timezone)
         report = result.get("action_report", [])
-        summary = f"Email triage complete. {len(report)} emails processed." if report else "No emails to process."
+        summary = summarize_email_report(report)
         return {
             "response": summary,
             "agent_used": "EMAIL_AGENT",

@@ -52,6 +52,7 @@ from src.agents.email import EmailAgent
 from src.api.schemas import (
     ConfirmRequest,
     ConfirmResponse,
+    ErrorResponse,
     MetricsResponse,
     PendingActionItem,
     PendingListResponse,
@@ -182,11 +183,24 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Productivity Agent",
     description=(
-        "Hardened AI agent for contest scheduling and email triage. "
-        "Implements Human-in-the-Loop (HITL) for high-stakes actions."
+        "Agentic backend for contest scheduling and email triage. The model proposes, "
+        "deterministic code validates, and a human approves anything risky."
     ),
     version="3.1.0",
     lifespan=lifespan,
+    openapi_tags=[
+        {
+            "name": "Agent",
+            "description": "Send a natural-language request; the supervisor routes it to the "
+                           "contest or email agent.",
+        },
+        {
+            "name": "HITL",
+            "description": "Human-in-the-loop. Risky actions wait here until you approve or "
+                           "cancel them; approval re-checks the calendar.",
+        },
+        {"name": "Ops", "description": "Liveness and operational metrics."},
+    ],
 )
 
 
@@ -221,7 +235,11 @@ app.add_middleware(CORSMiddleware, **cors_settings())
 # ==============================================================================
 
 
-async def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
+async def require_api_key(
+    x_api_key: str | None = Header(
+        default=None, description="Required only when the server sets `API_KEY`."
+    ),
+) -> None:
     """
     If API_KEY is set, every protected route must send a matching ``X-API-Key`` header.
     Unset = open (local development). Read per request so rotating the key needs no code change.
@@ -286,6 +304,22 @@ async def request_logger_middleware(request: Request, call_next):
 # ==============================================================================
 
 
+
+_E401 = {"model": ErrorResponse, "description": "Missing or invalid `X-API-Key` (only enforced when the server sets `API_KEY`)."}
+
+RUN_RESPONSES = {
+    401: _E401,
+    500: {"model": ErrorResponse, "description": "Internal agent error. The message quotes a request id to look up in the server logs."},
+    503: {"model": ErrorResponse, "description": "The language model is not configured on this server (`GOOGLE_API_KEY` missing)."},
+}
+CONFIRM_RESPONSES = {
+    401: _E401,
+    404: {"model": ErrorResponse, "description": "No pending action with this id."},
+    409: {"model": ErrorResponse, "description": "Already resolved, or confirmed but no longer applicable (for example the slot was taken while the action waited)."},
+    410: {"model": ErrorResponse, "description": "The action expired before a decision was made."},
+}
+OPS_RESPONSES = {401: _E401}
+
 @app.get("/health", tags=["Ops"])
 async def health():
     """Liveness probe — always returns 200 if the server is running."""
@@ -295,6 +329,7 @@ async def health():
 @app.get(
     "/metrics",
     dependencies=protected,
+    responses=OPS_RESPONSES,
     response_model=MetricsResponse,
     tags=["Ops"],
     summary="Lightweight operational metrics snapshot",
@@ -332,6 +367,7 @@ async def metrics_endpoint(_: Request) -> MetricsResponse:
 @app.post(
     "/agent/run",
     dependencies=protected,
+    responses=RUN_RESPONSES,
     response_model=RunResponse,
     tags=["Agent"],
     summary="Dispatch a user request to the appropriate agent",
@@ -401,6 +437,7 @@ async def run_agent(body: RunRequest, request: Request) -> RunResponse:
 @app.post(
     "/agent/confirm/{action_id}",
     dependencies=protected,
+    responses=CONFIRM_RESPONSES,
     response_model=ConfirmResponse,
     tags=["HITL"],
     summary="Confirm or cancel a pending HITL action",
@@ -441,6 +478,7 @@ async def confirm_action(
 @app.get(
     "/agent/pending",
     dependencies=protected,
+    responses=OPS_RESPONSES,
     response_model=PendingListResponse,
     tags=["HITL"],
     summary="List all pending HITL actions awaiting user confirmation",
