@@ -19,17 +19,15 @@ Exit criteria (Phase 3, Design Doc §9.5, Improvement 3):
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone, timedelta
-from uuid import uuid4, UUID
+from datetime import datetime, timedelta, timezone
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
 
 from src.db import PendingAction, get_async_session
 from src.hitl import HITLManager
-from src.tools.calendar import SQLiteCalendarAdapter
 from src.tools.email import StubEmailAdapter
-
 
 # ---------------------------------------------------------------------------
 # Helpers

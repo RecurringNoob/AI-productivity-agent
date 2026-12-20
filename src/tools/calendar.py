@@ -24,13 +24,13 @@ import asyncio
 import os
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
-from typing import Union
 
 import structlog
 from sqlalchemy import select
 
 from src.db import Event, get_async_session
 from src.parsers import ConflictInfo
+from src.timeutil import to_utc
 
 log = structlog.get_logger(__name__)
 
@@ -90,7 +90,7 @@ class CalendarAdapter(ABC):
         buffer_minutes: int = 0,
         priority: int = 0,
         external_id: str | None = None,
-    ) -> Union[Event, ConflictInfo]:
+    ) -> Event | ConflictInfo:
         """
         Atomic check-then-write protected by the class-level lock.
 
@@ -147,8 +147,10 @@ class SQLiteCalendarAdapter(CalendarAdapter):
         This correctly identifies all events that overlap with the buffered window,
         including events that are adjacent (when buffer > 0).
         """
-        query_start = start - timedelta(minutes=buffer_minutes)
-        query_end   = end   + timedelta(minutes=buffer_minutes)
+        # Normalise first: comparisons must be between UTC instants, whatever zone the
+        # caller used (explicit, so we never rely on driver-specific tz serialisation).
+        query_start = to_utc(start) - timedelta(minutes=buffer_minutes)
+        query_end   = to_utc(end)   + timedelta(minutes=buffer_minutes)
 
         async with get_async_session() as session:
             stmt = select(Event).where(
@@ -201,6 +203,7 @@ class SQLiteCalendarAdapter(CalendarAdapter):
         expire_on_commit=False on the session factory means the returned
         Event object retains its attribute values after the session closes.
         """
+        start, end = to_utc(start), to_utc(end)
         event = Event(
             title=title,
             start_time=start,

@@ -1,0 +1,18 @@
+services:
+  api:
+    build: .
+    image: ai-productivity-agent
+    ports:
+      - "8000:8000"
+    environment:
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      API_KEY: ${API_KEY:-}
+      DEFAULT_USER_TIMEZONE: ${DEFAULT_USER_TIMEZONE:-UTC}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - agent-data:/data
+    restart: unless-stopped
+
+volumes:
+  agent-data:

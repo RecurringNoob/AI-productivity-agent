@@ -14,8 +14,7 @@ Also tests:
 """
 from __future__ import annotations
 
-import asyncio
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -25,7 +24,6 @@ from src.agents.email import EmailAgent
 from src.db import PendingAction
 from src.hitl import HITLManager
 from src.parsers import ContestDTO, ContestSelectionResult, EmailClassification, EmailDTO
-from src.tools.calendar import SQLiteCalendarAdapter
 from src.tools.email import StubEmailAdapter
 
 SLOT_START = datetime(2026, 6, 10, 14, 0, tzinfo=timezone.utc)
@@ -103,6 +101,7 @@ class TestHITLContestWorkflow:
         """Expired action → confirm raises ValueError before executing."""
         import json
         from uuid import uuid4
+
         from src.db import get_async_session
 
         # Directly insert expired pending action

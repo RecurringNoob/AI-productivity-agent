@@ -88,6 +88,7 @@ async def dispatch(
     contest_agent=None,
     email_agent=None,
     llm: BaseChatModel | None = None,
+    user_timezone: str | None = None,
 ) -> dict:
     """
     Route the user input and invoke the appropriate agent.
@@ -97,6 +98,7 @@ async def dispatch(
         contest_agent:  ContestAgent instance (injected). None = unavailable.
         email_agent:    EmailAgent instance (injected). None = unavailable.
         llm:            Optional LLM override for testing.
+        user_timezone:  IANA zone used to resolve relative times in emails.
 
     Returns:
         {
@@ -124,7 +126,7 @@ async def dispatch(
         }
 
     if agent_name == "EMAIL_AGENT" and email_agent is not None:
-        result = await email_agent.run(user_input=user_input)
+        result = await email_agent.run(user_input=user_input, user_timezone=user_timezone)
         report = result.get("action_report", [])
         summary = f"Email triage complete. {len(report)} emails processed." if report else "No emails to process."
         return {

@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
-from typing import List
 
 import httpx
 import structlog
@@ -41,7 +40,7 @@ class ContestProvider(ABC):
     """Abstract interface for all contest data sources."""
 
     @abstractmethod
-    async def fetch(self, limit: int) -> List[ContestDTO]:
+    async def fetch(self, limit: int) -> list[ContestDTO]:
         """Return up to `limit` upcoming contests, sorted by start time."""
         ...
 
@@ -80,9 +79,12 @@ class CodeforcesProvider(ContestProvider):
 
     API_URL = "https://codeforces.com/api/contest.list"
 
-    async def fetch(self, limit: int) -> List[ContestDTO]:
+    def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self._transport = transport  # injectable for tests; None = real network
+
+    async def fetch(self, limit: int) -> list[ContestDTO]:
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0, transport=self._transport) as client:
                 resp = await client.get(self.API_URL)
                 resp.raise_for_status()
                 data = resp.json()
@@ -91,7 +93,7 @@ class CodeforcesProvider(ContestProvider):
                 log.warning("codeforces_api_bad_status", status=data.get("status"))
                 return []
 
-            contests: List[ContestDTO] = []
+            contests: list[ContestDTO] = []
             for c in data.get("result", []):
                 if c.get("phase") != "BEFORE":
                     continue  # Skip ongoing and finished contests
@@ -145,9 +147,12 @@ class LeetCodeProvider(ContestProvider):
     }
     """
 
-    async def fetch(self, limit: int) -> List[ContestDTO]:
+    def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self._transport = transport  # injectable for tests; None = real network
+
+    async def fetch(self, limit: int) -> list[ContestDTO]:
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0, transport=self._transport) as client:
                 resp = await client.post(
                     self.GRAPHQL_URL,
                     json={"query": self.QUERY},
@@ -164,7 +169,7 @@ class LeetCodeProvider(ContestProvider):
             raw_contests = (data.get("data") or {}).get("allContests") or []
             now_ts = datetime.now(timezone.utc).timestamp()
 
-            contests: List[ContestDTO] = []
+            contests: list[ContestDTO] = []
             for c in raw_contests:
                 start_ts = c.get("startTime", 0)
                 if start_ts <= now_ts:
@@ -213,16 +218,16 @@ class AggregatingContestProvider(ContestProvider):
     being unreachable does not abort the others. (Design Doc §10)
     """
 
-    def __init__(self, providers: List[ContestProvider]) -> None:
+    def __init__(self, providers: list[ContestProvider]) -> None:
         self.providers = providers
 
-    async def fetch(self, limit: int) -> List[ContestDTO]:
+    async def fetch(self, limit: int) -> list[ContestDTO]:
         results = await asyncio.gather(
             *[p.fetch(limit) for p in self.providers],
             return_exceptions=True,
         )
 
-        all_contests: List[ContestDTO] = []
+        all_contests: list[ContestDTO] = []
         for i, result in enumerate(results):
             if isinstance(result, Exception):
                 log.warning(
@@ -234,7 +239,7 @@ class AggregatingContestProvider(ContestProvider):
                 all_contests.extend(result)
 
         # Levenshtein deduplication (Improvement 5)
-        deduped: List[ContestDTO] = []
+        deduped: list[ContestDTO] = []
         for candidate in sorted(all_contests, key=lambda c: c.start):
             is_duplicate = any(
                 _similar(candidate.title, seen.title)

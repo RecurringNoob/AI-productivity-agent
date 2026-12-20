@@ -29,6 +29,7 @@ from langgraph.graph import END, START, StateGraph
 from src.hitl import HITLManager
 from src.llm_client import get_llm
 from src.parsers import ConflictInfo, ContestDTO, ContestSelectionResult
+from src.security import clean_single_line
 from src.tools.calendar import CalendarAdapter
 from src.tools.contests import ContestProvider
 
@@ -46,6 +47,7 @@ class ContestState(TypedDict):
     user_input:        str
     contests:          list[ContestDTO]
     selected:          ContestSelectionResult | None
+    external_id:       str | None
     conflict:          ConflictInfo | None
     pending_action_id: str | None
     result:            str
@@ -74,9 +76,18 @@ class ContestAgent:
         self.provider    = contest_provider
         self.calendar    = calendar_adapter
         self.hitl        = hitl_manager
-        self.llm         = llm or get_llm()
+        self._llm        = llm
         self.fetch_limit = fetch_limit
         self._graph      = self._build_graph()
+
+    @property
+    def llm(self) -> BaseChatModel:
+        """Resolved lazily so the server can boot (and serve /health, /docs) without an API key."""
+        return self._llm if self._llm is not None else get_llm()
+
+    @llm.setter
+    def llm(self, value: BaseChatModel | None) -> None:
+        self._llm = value
 
     # ------------------------------------------------------------------
     # Node implementations
@@ -95,7 +106,7 @@ class ContestAgent:
             return {"selected": None, "result": "No upcoming contests found."}
 
         contest_list = "\n".join(
-            f"- {c.title} ({c.provider})  "
+            f"- {clean_single_line(c.title, 120)} ({c.provider})  "
             f"starts {c.start.strftime('%Y-%m-%d %H:%M UTC')}, "
             f"ends {c.end.strftime('%Y-%m-%d %H:%M UTC')}"
             for c in contests
@@ -114,8 +125,56 @@ class ContestAgent:
             log.error("contest_select_failed", error=str(exc))
             return {"selected": None, "result": f"LLM selection failed: {exc}"}
 
-        log.info("contest_selected", title=selected.title, provider=selected.provider)
-        return {"selected": selected}
+        grounded = self._ground(selected, contests)
+        if grounded is None:
+            log.warning("contest_selection_not_in_candidates", title=selected.title[:80])
+            return {
+                "selected": None,
+                "result": (
+                    "I couldn't match my pick to a real upcoming contest, so nothing was "
+                    "scheduled. Please try again."
+                ),
+            }
+
+        dto, result = grounded
+        log.info("contest_selected", title=dto.title, provider=dto.provider)
+        return {"selected": result, "external_id": dto.external_id}
+
+    @staticmethod
+    def _ground(
+        picked: ContestSelectionResult, contests: list[ContestDTO]
+    ) -> tuple[ContestDTO, ContestSelectionResult] | None:
+        """
+        Treat the model's output as a *choice among candidates*, not as a source of facts.
+
+        The model is only trusted to say WHICH contest. Start time, duration, provider and
+        id are copied from the provider's own record. Otherwise a hallucinated start time
+        would be booked, and a model (or a contest title crafted to sway it) could report a
+        short duration to slip a long contest past the human-approval threshold.
+        """
+        title = " ".join(picked.title.split()).casefold()
+        matches = [c for c in contests if " ".join(c.title.split()).casefold() == title]
+        if len(matches) > 1:  # same title on several providers: provider, then closest start
+            by_provider = [c for c in matches if c.provider.casefold() == picked.provider.casefold()]
+            matches = by_provider or matches
+            matches.sort(key=lambda c: abs((c.start - picked.start).total_seconds()))
+        if not matches:
+            return None
+
+        dto = matches[0]
+        duration = (dto.end - dto.start).total_seconds() / 3600
+        if abs((dto.start - picked.start).total_seconds()) > 60 or abs(duration - picked.duration_hours) > 0.01:
+            log.warning(
+                "contest_selection_corrected",
+                title=dto.title,
+                model_start=str(picked.start),
+                real_start=str(dto.start),
+                model_duration=picked.duration_hours,
+                real_duration=duration,
+            )
+        return dto, ContestSelectionResult(
+            title=dto.title, start=dto.start, duration_hours=duration, provider=dto.provider
+        )
 
     async def _check_calendar(self, state: ContestState) -> dict:
         """Read-only overlap check with travel buffer. No event creation here."""
@@ -151,7 +210,7 @@ class ContestAgent:
             }
 
         end = selected.start + timedelta(hours=selected.duration_hours)
-        external_id = next(
+        external_id = state.get("external_id") or next(
             (c.external_id for c in state["contests"] if c.title == selected.title),
             None,
         )
@@ -238,6 +297,7 @@ class ContestAgent:
             "user_input":        user_input,
             "contests":          [],
             "selected":          None,
+            "external_id":       None,
             "conflict":          None,
             "pending_action_id": None,
             "result":            "",

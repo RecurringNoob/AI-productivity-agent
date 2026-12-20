@@ -10,10 +10,10 @@ Adapters:
 """
 from __future__ import annotations
 
-import structlog
 from abc import ABC, abstractmethod
-from datetime import datetime, timezone, timedelta
-from typing import List
+from datetime import datetime, timedelta, timezone
+
+import structlog
 
 from src.parsers import EmailDTO
 
@@ -34,7 +34,7 @@ class EmailAdapter(ABC):
     """
 
     @abstractmethod
-    async def get_unread(self) -> List[EmailDTO]:
+    async def get_unread(self) -> list[EmailDTO]:
         """Fetch all unread emails from the mailbox."""
         ...
 
@@ -83,7 +83,7 @@ class StubEmailAdapter(EmailAdapter):
         self.replies.clear()
         self.deleted.clear()
 
-    async def get_unread(self) -> List[EmailDTO]:
+    async def get_unread(self) -> list[EmailDTO]:
         now = datetime.now(timezone.utc)
         return [
             EmailDTO(
@@ -144,7 +144,7 @@ class GmailEmailAdapter(EmailAdapter):
             note="GmailEmailAdapter is a stub. Set credentials_path and implement OAuth flow.",
         )
 
-    async def get_unread(self) -> List[EmailDTO]:
+    async def get_unread(self) -> list[EmailDTO]:
         raise NotImplementedError("GmailEmailAdapter.get_unread() not yet implemented.")
 
     async def reply(self, email_id: str, body: str) -> None:

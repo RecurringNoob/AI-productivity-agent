@@ -12,14 +12,20 @@ from __future__ import annotations
 
 import os
 from functools import lru_cache
-from dotenv import load_dotenv
+
 import structlog
+from dotenv import load_dotenv
 from langchain_google_genai import ChatGoogleGenerativeAI
+
 load_dotenv()  # ← reads .env into os.environ at import time
 log = structlog.get_logger(__name__)
 
 MODEL_NAME: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 TEMPERATURE: float = 0.0  # Deterministic by design (Design Doc behavioural rules)
+
+
+class LLMNotConfigured(RuntimeError):
+    """GOOGLE_API_KEY is missing. The API maps this to HTTP 503 instead of crashing at boot."""
 
 
 @lru_cache(maxsize=1)
@@ -35,7 +41,7 @@ def get_llm() -> ChatGoogleGenerativeAI:
     """
     api_key = os.getenv("GOOGLE_API_KEY")
     if not api_key:
-        raise RuntimeError(
+        raise LLMNotConfigured(
             "GOOGLE_API_KEY environment variable is not set. "
             "Copy .env.example → .env and add your Gemini API key."
         )

@@ -111,3 +111,39 @@ def reset_calendar_lock():
     yield
     # Post-test reset ensures no stale state bleeds into the next test.
     CalendarAdapter._lock = asyncio.Lock()
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_env(monkeypatch):
+    """A developer's local .env must never change test outcomes."""
+    monkeypatch.setenv("DEFAULT_USER_TIMEZONE", "UTC")
+    monkeypatch.delenv("API_KEY", raising=False)
+
+
+@pytest_asyncio.fixture
+async def file_db(tmp_path):
+    """
+    A real file-backed SQLite DB with a normal connection pool.
+
+    The suite-wide in-memory DB uses StaticPool, i.e. ONE connection shared by every
+    session. That is fine for functional tests, but it makes transactional isolation
+    meaningless: when any session closes, the pool rolls back the shared connection,
+    silently discarding another session's uncommitted UPDATE. A compare-and-swap can only
+    be verified against real, isolated connections, so the race tests use this fixture.
+    """
+    import src.db as db_module
+
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'race.db'}",
+        connect_args={"check_same_thread": False, "timeout": 30},
+    )
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    previous = (db_module.async_engine, db_module._async_session_factory)
+    db_module.async_engine, db_module._async_session_factory = engine, factory
+    async with engine.begin() as conn:
+        await conn.run_sync(SQLModel.metadata.create_all)
+
+    yield
+
+    await engine.dispose()
+    db_module.async_engine, db_module._async_session_factory = previous

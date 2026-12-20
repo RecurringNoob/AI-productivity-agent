@@ -1,166 +1,184 @@
-# AI Productivity Agent 
+# AI Productivity Agent
 
-An advanced, agentic backend system designed to streamline your productivity by intelligently managing calendar scheduling and email triage. 
+[![CI](https://github.com/RecurringNoob/AI-productivity-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/RecurringNoob/AI-productivity-agent/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.11%2B-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
 
-Built with **FastAPI**, **LangChain/LangGraph**, and **SQLModel** (async SQLite), this agent uses LLMs (Gemini) to process natural language requests, resolve conflicts, and stage high-stakes actions for human review.
+An agentic backend that **schedules coding contests** and **triages email** for you, built around one question:
+*what happens when the LLM is wrong, or when someone is actively trying to trick it?*
 
----
+**FastAPI · LangGraph · Gemini · SQLModel/SQLite · Alembic · structlog**
 
-## ⚡ Key Features
+The answer is in the architecture. The model is allowed to *propose*; deterministic code *validates*; a human *approves* anything risky; and every write is atomic and idempotent.
 
-*   **Multi-Agent Architecture**: A Supervisor agent routes incoming requests to specialized sub-agents:
-    *   **Contest Agent**: Fetches upcoming coding contests (Codeforces, LeetCode), deduplicates them based on Levenshtein distance, and schedules them.
-    *   **Email Agent**: Triages inbox messages (Spam, Meeting Requests, General inquiries) and processes them in parallel.
-*   **Human-in-the-Loop (HITL)**: High-stakes actions (like scheduling long events or deleting emails) are completely staged in the database as `PendingActions`. They are only executed after explicit user confirmation (`/agent/confirm/{id}`).
-*   **Safe Concurrency**: Calendar interactions are guarded by class-level `asyncio.Lock` preventing scheduling race conditions or double-booking.
-*   **Intelligent Scheduling**: Configurable travel buffers (e.g., ±15 mins) prevent soft conflicts when adding new calendar events.
-*   **Observability**: Integrated structured JSON logging via `structlog`, complete request latency middleware, and a background task manager.
-
----
-
-## 🛠️ Prerequisites
-
-*   **Python**: 3.11 or higher
-*   **Google Gemini API Key**: Get one from [Google AI Studio](https://aistudio.google.com/) (Free tier available).
-
----
-
-## 🚀 Quick Start (Local Setup)
-
-### 1. Clone & Install Dependencies
+## See it work in 30 seconds (no API key)
 
 ```bash
-git clone https://github.com/RecurringNoob/AI-productivity-agent.git
-cd ai-productivity-agent
-
-# Create and activate a virtual environment
-python -m venv venv
-
-# Windows:
-.\venv\Scripts\Activate.ps1
-# Mac/Linux:
-# source venv/bin/activate
-
-# Install requirements
-pip install -r requirements.txt
+git clone https://github.com/RecurringNoob/AI-productivity-agent && cd AI-productivity-agent
+pip install -r requirements-dev.txt
+make demo            # or: python -m scripts.demo
 ```
 
-### 2. Configuration Options
+The demo swaps Gemini for a scripted stand-in that is **deliberately gullible**: it obeys whatever an email says and misremembers contest details. Watch the system stay safe anyway (pending ids vary per run):
 
-Copy the example environment file and add your credentials:
+```text
+1 · Contest scheduling: the model picks, the provider's data decides
+  The stand-in model 'remembers' every contest as starting June 20 and lasting 1h.
+  › Scheduled 'Codeforces Round 1001' on 2026-06-06 14:35 UTC.        ← real date, not the model's
+  › Found a 5-hour contest 'Global Marathon Cup' … Please confirm.   ← model said 1h to dodge approval
+
+2 · Confirm re-checks the calendar: no silent double-booking
+  › confirm refused: Slot is no longer available: it now conflicts with 'Dentist'
+    (2026-06-13 10:00–11:00 UTC). Nothing was scheduled.
+
+3 · Email triage: five emails, one hostile, one with a bad date
+  mail-1  alice@corp.example     → scheduled
+  mail-2  bob@corp.example       → declined               (generic reply, calendar not disclosed)
+  mail-4  mallory@evil.example   → pending_review         [suspected_prompt_injection]
+  mail-3  promo@deals.example    → pending_review         (deletion always needs a human)
+  mail-5  eve@corp.example       → clarification_sent     (2020 date rejected by guardrail)
+
+4 · Idempotency: second triage run processed 0 emails; replies sent: 3 (unchanged)
+```
+
+## What's interesting here
+
+| Problem | How it's handled |
+|---|---|
+| **Prompt injection via email** | Eight layers (see [Security](#security)). The design assumes the model *will* be fooled and bounds what a fooled model can do; the test suite uses a gullible mock to prove it. |
+| **LLM invents facts** | The contest agent lets the model choose *which* contest; start, duration and id are copied from the provider's record. A model can't shorten a 5h contest to dodge the 4h approval gate. |
+| **Double-booking** | One locked check-then-write path (`safe_schedule`) with a travel buffer. It also guards the *confirm* path, where a slot can be taken while a human deliberates. |
+| **Double execution** | HITL transitions are database compare-and-swap updates; 5 concurrent confirms → exactly 1 execution. |
+| **Re-processing mail** | `UNIQUE(email_id)` claim before any side effect: at-most-once replies and bookings, across restarts and concurrent runs. |
+| **Time zones** | IANA zones only; relative dates resolve on the user's local clock; ambiguous abbreviations (`IST` = India/Israel/Ireland) are never guessed; everything stored is UTC. |
+| **Operability** | Request-id correlated JSON logs, health/metrics, no exception text leaked to clients, boots without an LLM key, optional API-key auth. |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U([Client]) -->|POST /agent/run| API[FastAPI<br/>auth · request-id · validation]
+    API --> SUP{Supervisor<br/>LLM router}
+    SUP -->|CONTEST_AGENT| CA[Contest agent]
+    SUP -->|EMAIL_AGENT| EA[Email agent]
+    SUP -->|low confidence| CL[Ask to clarify]
+    CA -->|short contest| CAL[(Calendar)]
+    CA -->|long contest| H[HITL manager]
+    EA -->|clean meeting| CAL
+    EA -->|spam delete · flagged mail| H
+    U -->|POST /agent/confirm/:id| H
+    H -->|conflict-safe| CAL
+```
+
+The **email agent** is a LangGraph pipeline `fetch → classify_all → reduce`: classification runs in parallel and is read-only; `reduce` is the only writer and arbitrates conflicts first-come-first-served by `received_at`. The **contest agent** fetches from Codeforces and LeetCode, de-duplicates across providers (Levenshtein + start-time window), lets the model pick, grounds the pick in provider data, then auto-books or stages for approval.
+
+Full write-up with state machine, decision log and limitations: **[docs/DESIGN.md](docs/DESIGN.md)**.
+
+## Security
+
+Anyone who can email you can try to instruct your agent. Layers, each independently tested (and each verified by deliberately disabling it and watching a test fail):
+
+1. **Instruction/data separation**: system prompt vs. escaped, delimited, length-capped, Unicode-normalised email content.
+2. **Least-privilege output**: the model returns an intent and two strings, never times, buffers, ids or recipients.
+3. **Deterministic validation**: zone-aware parsing; must be in the future and within a horizon; sanitised titles; fixed duration.
+4. **No model-written outbound text**: replies are fixed templates and never reveal your calendar.
+5. **Tripwire → human**: emails that look like injection attempts are never auto-booked or answered; they are held for review.
+6. **Destructive actions are always human-approved.**
+7. **At-most-once processing** via an idempotency ledger.
+8. **Bounded blast radius**: capped batch size, per-email failure isolation.
+
+The tripwire is a heuristic, not a boundary. Layers 2-4 and 6 are what limit the damage when it misses. See [residual risk](docs/DESIGN.md#3-security-model).
+
+## Quick start
+
+**Requirements:** Python 3.11+ and a [Gemini API key](https://aistudio.google.com/app/apikey) (only needed for the real model, not for the demo or the tests).
 
 ```bash
-cp .env.example .env
+python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
+make install
+cp .env.example .env                                    # add GOOGLE_API_KEY
+make run                                                # migrates, then serves on :8000
 ```
 
-Open `.env` and configure accordingly. At minimum, you must set your `GOOGLE_API_KEY`:
+Or with Docker: `GOOGLE_API_KEY=... docker compose up --build`.
 
-```ini
-# Required
-GOOGLE_API_KEY=your_gemini_api_key_here
+Interactive docs at <http://localhost:8000/docs>. The server starts even without `GOOGLE_API_KEY`; `/agent/run` then returns `503` with an explanation.
 
-# Optional Default Configurations
-DATABASE_URL=sqlite+aiosqlite:///./agent_memory.db
-LOG_LEVEL=INFO
-HITL_EXPIRY_MINUTES=30
-HITL_EXPIRY_CHECK_SECONDS=300
-CALENDAR_TRAVEL_BUFFER_MINUTES=15
-DEFAULT_USER_TIMEZONE=UTC
-```
-
-### 3. Database Initialization
-
-The system uses [Alembic](https://alembic.sqlalchemy.org/en/latest/) for database migrations. Before running the server for the first time, you must initialize the `agent_memory.db`.
-
-```bash
-alembic upgrade head
-```
-
-### 4. Start the Application
-
-Start the FastAPI server using Uvicorn:
-
-```bash
-uvicorn src.api.main:app --reload --port 8000
-```
-*(Note for Production: Start with `--workers 1` due to the process-level `asyncio.Lock` inside the calendar adapter).*
-
----
-
-## 🔌 API Reference
-
-Once the server is running, you can view the fully interactive Swagger UI documentation at:
-**[http://localhost:8000/docs](http://localhost:8000/docs)**
-
-### Core Endpoints
+### API
 
 | Method | Endpoint | Description |
-| :--- | :--- | :--- |
-| `GET` | `/health` | Liveness probe indicating server is running. |
-| `GET` | `/metrics` | Lightweight operational snapshot (Action counts). |
-| `POST` | `/agent/run` | Dispatch a natural language instruction to the agent. |
-| `GET` | `/agent/pending` | List all HITL actions currently awaiting your review. |
-| `POST` | `/agent/confirm/{id}` | Confirm (`decision: "confirm"`) or undo (`decision: "undo"`) a pending action. |
+|---|---|---|
+| `GET` | `/health` | Liveness probe (always open). |
+| `GET` | `/metrics` | Counts of events and pending actions. |
+| `POST` | `/agent/run` | Send a natural-language instruction. Optional `user_timezone` (IANA). |
+| `GET` | `/agent/pending` | Actions awaiting human review. |
+| `POST` | `/agent/confirm/{id}` | `decision: "confirm" \| "undo"`. `404` unknown · `409` already resolved *or no longer applicable* · `410` expired. |
 
-### Example Usage `/agent/run`
+If `API_KEY` is set, all endpoints except `/health` require an `X-API-Key` header.
 
 ```bash
-curl -X POST http://localhost:8000/agent/run \
-     -H "Content-Type: application/json" \
-     -d "{\"user_input\": \"Find me a Codeforces contest this weekend\"}"
+curl -X POST localhost:8000/agent/run -H "Content-Type: application/json" \
+     -d '{"user_input": "Find me a Codeforces contest this weekend", "user_timezone": "Asia/Kolkata"}'
 ```
-
-**Response Output:**
 ```json
 {
-  "response": "I found Codeforces Round 987 this Saturday. Since it's over 4 hours long, I've staged it for review. Please confirm.",
+  "response": "Found a 5-hour contest 'Codeforces Round 987' starting 2026-05-10 14:00 UTC. Please confirm to add it to your calendar.",
   "agent_used": "CONTEST_AGENT",
   "pending_action_id": "92a46038-d4bb-4adc-b5c9-bb81b5dcb4c9"
 }
 ```
 
----
+### Configuration
 
-## 📁 Project Structure
+All variables are documented in [`.env.example`](.env.example). The important ones:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `GOOGLE_API_KEY` | none | Gemini access. Optional for boot, required for `/agent/run`. |
+| `API_KEY` | unset | If set, requires `X-API-Key` on protected routes. |
+| `DEFAULT_USER_TIMEZONE` | `UTC` | IANA zone used when a request has none. |
+| `CALENDAR_TRAVEL_BUFFER_MINUTES` | `15` | Gap enforced around every event. Policy, never model-controlled. |
+| `HITL_DURATION_HOURS` / `HITL_EXPIRY_MINUTES` | `4` / `30` | Approval threshold for contests; pending-action TTL. |
+| `EMAIL_MAX_BATCH` / `EMAIL_MAX_HORIZON_DAYS` | `25` / `180` | Per-run cap; furthest-out meeting that is auto-accepted. |
+| `CORS_ORIGINS` | local dev origins | Comma-separated allowed origins (credentials are never allowed). |
+
+## Testing
+
+```bash
+make test      # 307 tests
+make cov       # branch coverage, fails under 90%  (currently 95%)
+make lint
+```
+
+No test touches the network: LLMs are mocked, HTTP uses `httpx.MockTransport`. Concurrency tests run against a real file-backed SQLite database (the suite's shared-connection in-memory DB can't prove transactional isolation; see [DESIGN §4](docs/DESIGN.md#4-concurrency-and-consistency)). CI runs lint, tests on Python 3.11 and 3.12, a migration up/down/up check, the offline demo, and a Docker build-and-health-check.
+
+## Project layout
 
 ```text
-ai-productivity-agent/
-├── src/
-│   ├── api/
-│   │   ├── main.py        # FastAPI App, Lifespan, Middleware & Routing
-│   │   └── schemas.py     # Pydantic schemas for HTTP endpoints
-│   ├── agents/
-│   │   ├── contest.py     # Contest Scheduling LangGraph
-│   │   └── email.py       # Email Triage LangGraph
-│   ├── tools/
-│   │   ├── calendar.py    # Atomic SQLiteCalendarAdapter
-│   │   ├── contests.py    # Web scrapers/API wrappers for coding contests
-│   │   └── email.py       # Interactors for reading/modifying inboxes
-│   ├── db.py              # SQLModel schema definitions & Async session factory
-│   ├── hitl.py            # Lifecycle management for Pending Actions
-│   ├── llm_client.py      # Singleton wrapper for the ChatGoogleGenerativeAI
-│   ├── supervisor.py      # LLM Routing gatekeeper logic
-│   └── tasks.py           # Background asyncio loop tasks 
-├── migrations/            # Alembic database migration scripts
-├── tests/                 # 150+ Unit & Integration Tests (pytest)
-├── alembic.ini
-├── pytest.ini
-└── requirements.txt
+src/
+  api/            FastAPI app, auth, middleware, schemas
+  agents/         contest.py, email.py  (LangGraph pipelines)
+  tools/          calendar, contest providers, email adapter, date parsing
+  hitl.py         pending-action state machine (atomic transitions)
+  security.py     untrusted-text sanitising + injection tripwire
+  timeutil.py     IANA zone resolution, UTC normalisation
+  supervisor.py   LLM router with confidence gate
+  db.py  tasks.py  llm_client.py  logger.py  parsers.py
+migrations/       Alembic (0001-0004)
+scripts/demo.py   offline end-to-end walkthrough
+tests/            unit · integration · api
+docs/DESIGN.md    architecture, threat model, decision log, limitations
 ```
 
----
+## Limitations
 
-## 🧪 Testing
+Stated up front, details in [DESIGN §7](docs/DESIGN.md#7-known-limitations):
 
-The codebase maintains 100% test coverage across complex logic via `pytest`, `pytest-asyncio`, and in-memory isolated database runs.
+- **Single worker.** The calendar lock is per-process. Scaling out needs a database-level constraint (Postgres range-exclusion).
+- **Email is a stub.** The agent targets an `EmailAdapter` interface; a fixed demo inbox is provided, but no real mailbox (Gmail) is wired up yet.
+- **SQLite only.** Only SQLite is tested. PostgreSQL is a plausible next step, but `asyncpg` is not included and nothing has been run against it.
+- **Injection tripwire is heuristic**; the structural layers are what bound the damage.
 
-Run the entire test suite:
-```bash
-pytest tests/ -v
-```
+## License
 
----
-
-## 🚢 Deployment Note
-
-If deploying to ephemeral PaaS providers (like Render or Railway), the SQLite database file (`agent_memory.db`) will be wiped on every deployment. For persistent production use, swap `DATABASE_URL` to point to a PostgreSQL instance and update the SQLAlchemy driver (`postgresql+asyncpg://...`). The structure is SQL-agnostic via SQLModel/Alembic.
+MIT

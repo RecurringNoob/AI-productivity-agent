@@ -14,8 +14,6 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
-
 from src.parsers import RoutingDecision
 from src.supervisor import CONFIDENCE_THRESHOLD, route
 

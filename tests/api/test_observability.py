@@ -17,16 +17,15 @@ Test isolation strategy (same as test_api.py):
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
-import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from src.db import AgentLog, Event, PendingAction, get_async_session
+from src.db import AgentLog, PendingAction, get_async_session
 from src.hitl import HITLManager
 from src.parsers import RoutingDecision
 

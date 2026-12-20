@@ -13,15 +13,12 @@ Exit criteria (Phase 2, Design Doc §8.2):
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
-
-import pytest
 
 from src.agents.contest import ContestAgent
 from src.hitl import HITLManager
 from src.parsers import ContestDTO, ContestSelectionResult
-from src.tools.calendar import SQLiteCalendarAdapter
 
 SLOT_START = datetime(2026, 5, 10, 14, 0, tzinfo=timezone.utc)
 SLOT_END   = datetime(2026, 5, 10, 16, 0, tzinfo=timezone.utc)

@@ -10,9 +10,7 @@ Exit criteria (Phase 1, Design Doc):
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone, timedelta
-
-import pytest
+from datetime import datetime, timezone
 
 from src.tools.dateparser_util import parse
 

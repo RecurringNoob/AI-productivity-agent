@@ -16,16 +16,14 @@ Exit criteria (Phase 3):
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
-
-import pytest
 
 from src.agents.contest import ContestAgent
 from src.db import Event
 from src.hitl import HITLManager
 from src.parsers import ConflictInfo, ContestDTO, ContestSelectionResult
-from src.tools.calendar import SQLiteCalendarAdapter, CalendarAdapter
+from src.tools.calendar import SQLiteCalendarAdapter
 
 SLOT_START = datetime(2026, 6, 1, 14, 0, tzinfo=timezone.utc)
 SLOT_END   = datetime(2026, 6, 1, 16, 0, tzinfo=timezone.utc)

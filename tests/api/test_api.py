@@ -26,18 +26,15 @@ Exit criteria (Phase 4, Design Doc §10):
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
-import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
 from src.hitl import HITLManager
 from src.parsers import RoutingDecision
-from src.tools.calendar import SQLiteCalendarAdapter
-from src.tools.email import StubEmailAdapter
 
 # ---------------------------------------------------------------------------
 # Shared fixture

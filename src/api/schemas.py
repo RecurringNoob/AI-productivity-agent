@@ -11,8 +11,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
+from src.timeutil import InvalidTimezone, resolve_timezone
 
 # ==============================================================================
 # POST /agent/run
@@ -27,10 +28,24 @@ class RunRequest(BaseModel):
         max_length=2000,
         description="The user's natural-language request.",
     )
-    user_timezone: str = Field(
-        default="UTC",
-        description="IANA timezone string, e.g. 'America/New_York'. Used for dateparser.",
+    user_timezone: str | None = Field(
+        default=None,
+        description=(
+            "IANA time zone of the user, e.g. 'Asia/Kolkata'. Relative times in emails "
+            "('tomorrow at 2pm') are resolved against this zone. Defaults to the server's "
+            "DEFAULT_USER_TIMEZONE. Abbreviations such as 'IST' are rejected as ambiguous."
+        ),
     )
+
+    @field_validator("user_timezone")
+    @classmethod
+    def _valid_iana_zone(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            return resolve_timezone(value).key
+        except InvalidTimezone as exc:
+            raise ValueError(str(exc)) from None
 
     model_config = {"json_schema_extra": {"example": {"user_input": "Find me a Codeforces contest this weekend"}}}
 
@@ -70,7 +85,7 @@ class ConfirmResponse(BaseModel):
     """Response for POST /agent/confirm/{action_id}."""
 
     action_id: str
-    status:    str   # CONFIRMED | CANCELLED | EXPIRED
+    status:    str   # CONFIRMED | CANCELLED
     message:   str
 
 

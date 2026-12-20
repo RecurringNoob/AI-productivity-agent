@@ -7,6 +7,7 @@ Design Document Reference:
 
 ARCHITECTURE RULE: ALL LLM structured output schemas are defined here.
 No schema definitions are allowed in agent or tool files.
+LLM output schemas must contain only fields the model may legitimately decide.
 """
 from __future__ import annotations
 
@@ -14,7 +15,6 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
-
 
 # ==============================================================================
 # LLM Output Schemas — used with llm.with_structured_output(SchemaClass)
@@ -44,28 +44,44 @@ class ContestSelectionResult(BaseModel):
     provider: str                    # "codeforces" | "leetcode"
 
 
+class EmailClassificationLLM(BaseModel):
+    """
+    The ONLY shape the email-classification model is allowed to return.
+
+    Deliberately tiny (least privilege). The model reads attacker-controlled text, so it
+    must not be able to influence anything that has side effects: there is no start/end,
+    no buffer, no email id, no recipient. It copies a time *phrase* verbatim; resolving it
+    to an instant, and deciding whether that instant is acceptable, is deterministic code.
+    """
+    intent: Literal["MEETING_REQUEST", "SPAM", "GENERAL", "NEEDS_CLARIFICATION"]
+    meeting_title: str | None = None
+    meeting_time_raw: str | None = None   # verbatim phrase from the body, e.g. "tomorrow at 2pm"
+
+
 class EmailClassification(BaseModel):
     """
-    Email agent 'classify_only' node output — one per email, produced in parallel.
+    Trusted, validated per-email result used by the reduce node.
 
-    Fields:
-    - email_id:              Linked back to EmailDTO.id (set by agent, not LLM)
-    - intent:                LLM-classified intent
-    - meeting_title:         If MEETING_REQUEST — extracted meeting title
-    - meeting_time_raw:      If MEETING_REQUEST — raw time string from body
-    - travel_buffer_minutes: Soft-conflict buffer (Improvement 4, default 15)
-    - received_at:           Carried from EmailDTO.received_at for reduce node ordering
-    - start / end:           Resolved datetime objects (set after dateparser, not by LLM)
+    Built by the agent from ``EmailClassificationLLM`` + system-controlled facts; it is
+    never produced directly by a model. Fields:
+
+    - email_id / received_at:  from the EmailDTO (not the model)
+    - intent:                  model-proposed, then possibly downgraded by guardrails
+    - meeting_title:           model-extracted, sanitised and length-capped
+    - meeting_time_raw:        model-copied phrase, length-capped
+    - travel_buffer_minutes:   system policy (CALENDAR_TRAVEL_BUFFER_MINUTES), not the model
+    - start / end:             set only by dateparser + guardrails, never by the model
+    - injection_signals:       tripwire hits on the raw email; any hit => human review
     """
     email_id: str | None = None
     intent: Literal["MEETING_REQUEST", "SPAM", "GENERAL", "NEEDS_CLARIFICATION"]
     meeting_title: str | None = None
-    meeting_time_raw: str | None = None     # Raw string from email body (Improvement 1)
-    travel_buffer_minutes: int = Field(default=15)  # Improvement 4 — configurable buffer
-    received_at: datetime | None = None     # Carried from EmailDTO for arbitration ordering
-    # Resolved after dateparser.parse — NOT set by LLM
+    meeting_time_raw: str | None = None
+    travel_buffer_minutes: int = Field(default=15)
+    received_at: datetime | None = None
     start: datetime | None = None
     end: datetime | None = None
+    injection_signals: list[str] = Field(default_factory=list)
 
 
 # ==============================================================================

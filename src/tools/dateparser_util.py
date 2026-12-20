@@ -1,57 +1,105 @@
 """
-src/tools/dateparser_util.py — dateparser wrapper with RELATIVE_BASE injection.
+src/tools/dateparser_util.py — time-zone-aware natural-language date parsing.
 
-Design Document Reference: Section 9.2 (Date Parser Utility), Improvement 1
+Why this is more than a thin wrapper
+------------------------------------
+1. Relative expressions ("tomorrow at 2pm") are resolved against the *user's local clock*,
+   not the server's. At 22:00 UTC it is already "tomorrow" in Kolkata, so a UTC base would
+   book the wrong day. We pass ``TIMEZONE=<IANA zone>`` and a local ``RELATIVE_BASE``.
+2. Ambiguous zone abbreviations are never guessed. ``dateparser`` silently reads "2pm IST"
+   as Israel Standard Time (+02:00). An abbreviation is accepted only if it is one of the
+   *user's own* zone's names (so "IST" is fine for Asia/Kolkata); otherwise we return
+   ``None`` and the caller asks the sender to clarify.
+3. The result is always UTC-aware, ready to compare against and persist in the calendar.
 
-Key design decisions:
-- RELATIVE_BASE=user_now ensures relative strings like "tomorrow" and "at 10"
-  are parsed relative to the USER's current time, not the server's system time.
-- RETURN_AS_TIMEZONE_AWARE=True ensures all returned datetimes have tzinfo set.
-- Returns None for any input that dateparser cannot resolve.
-  Callers MUST handle None by setting intent = "NEEDS_CLARIFICATION".
-  (Design Doc §5.2, Improvement 1)
+Callers MUST handle ``None`` (unparseable / ambiguous) — the email agent turns it into
+``NEEDS_CLARIFICATION``.
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import dateparser
 import structlog
 
+from src.timeutil import UTC, resolve_timezone, to_utc
+
 log = structlog.get_logger(__name__)
 
+# Abbreviations that map to more than one real-world zone.
+_AMBIGUOUS_ABBREVIATIONS = ("IST", "CST", "BST", "AST", "MST", "ECT")
+_AMBIGUOUS_RE = re.compile(r"\b(" + "|".join(_AMBIGUOUS_ABBREVIATIONS) + r")\b", re.IGNORECASE)
 
-def parse(raw: str | None, user_now: datetime) -> datetime | None:
+
+def _zone_abbreviations(tz: ZoneInfo, year: int) -> set[str]:
+    """Standard + daylight abbreviations a zone uses (e.g. {'CST','CDT'} for Chicago)."""
+    return {
+        name.upper()
+        for month in (1, 7)
+        if (name := datetime(year, month, 1, 12, tzinfo=tz).tzname())
+    }
+
+
+def _resolve_user_tz(user_now: datetime, user_tz: str | ZoneInfo | None) -> ZoneInfo:
+    if isinstance(user_tz, ZoneInfo):
+        return user_tz
+    if user_tz:
+        return resolve_timezone(user_tz)
+    # No explicit zone: keep the caller's own tzinfo when it is a real IANA zone,
+    # otherwise treat the base as UTC (deterministic, independent of environment).
+    if isinstance(user_now.tzinfo, ZoneInfo):
+        return user_now.tzinfo
+    return ZoneInfo("UTC")
+
+
+def parse(
+    raw: str | None,
+    user_now: datetime,
+    user_tz: str | ZoneInfo | None = None,
+) -> datetime | None:
     """
-    Parse a raw date/time string relative to the user's current time.
+    Parse ``raw`` relative to the user's current time and zone.
 
     Args:
-        raw:      Raw time string extracted from user input or email body.
-                  Examples: "tomorrow at 2pm", "next Monday", "2026-05-01 14:00"
-        user_now: The user's current datetime (with timezone) used as RELATIVE_BASE.
-                  Must be timezone-aware for correct PREFER_DATES_FROM="future" behaviour.
+        raw:      Free-text time, e.g. "tomorrow at 2pm", "next Monday", "2026-05-01 14:00".
+        user_now: The user's current instant (timezone-aware).
+        user_tz:  IANA zone name (or ZoneInfo) the user lives in. Defaults to ``user_now``'s
+                  own zone, else UTC.
 
     Returns:
-        A timezone-aware datetime if parsing succeeds, or None if the string
-        cannot be resolved (ambiguous, empty, or unrecognised).
-
-    Callers must handle None:
-        if meeting_dt is None:
-            classification.intent = "NEEDS_CLARIFICATION"
+        A UTC-aware datetime, or ``None`` if the text is empty, unparseable, or uses an
+        ambiguous zone abbreviation that is not the user's own.
     """
     if not raw or not raw.strip():
         return None
 
+    tz = _resolve_user_tz(user_now, user_tz)
+    local_now = to_utc(user_now).astimezone(tz)
+
+    text = raw
+    match = _AMBIGUOUS_RE.search(text)
+    if match:
+        if match.group(1).upper() not in _zone_abbreviations(tz, local_now.year):
+            log.info("dateparser_ambiguous_abbreviation", raw=raw, abbreviation=match.group(1))
+            return None
+        # The abbreviation agrees with the user's zone: drop it and parse as local time,
+        # which also applies the correct DST rules for that date.
+        text = _AMBIGUOUS_RE.sub("", text).strip()
+
     result = dateparser.parse(
-        raw,
+        text,
         settings={
-            "PREFER_DATES_FROM": "future",          # Bias toward upcoming dates
-            "RETURN_AS_TIMEZONE_AWARE": True,        # Always return tz-aware datetime
-            "RELATIVE_BASE": user_now,               # Improvement 1 — user local time
+            "PREFER_DATES_FROM": "future",
+            "RETURN_AS_TIMEZONE_AWARE": True,
+            "TIMEZONE": tz.key,
+            "RELATIVE_BASE": local_now.replace(tzinfo=None),
         },
     )
 
     if result is None:
         log.debug("dateparser_unresolvable", raw=raw)
+        return None
 
-    return result
+    return to_utc(result) if result.tzinfo else result.replace(tzinfo=tz).astimezone(UTC)

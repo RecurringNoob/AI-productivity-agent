@@ -9,9 +9,9 @@ Design Document Reference: Section 6.1 (Database Tables)
 from __future__ import annotations
 
 import os
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import AsyncGenerator
 
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
@@ -93,12 +93,19 @@ class Event(SQLModel, table=True):
 # ==============================================================================
 
 class EmailAction(SQLModel, table=True):
+    """
+    Audit log AND idempotency ledger for email triage.
+
+    UNIQUE(email_id) makes "claim this email" an atomic INSERT: a second triage run (or a
+    concurrent one) cannot process, reply to, or book from the same message twice.
+    """
     id:         int | None = Field(default=None, primary_key=True)
-    email_id:   str
+    email_id:   str = Field(unique=True, index=True)
     sender:     str
     subject:    str
     intent:     str   # MEETING_REQUEST | SPAM | GENERAL | NEEDS_CLARIFICATION
-    action:     str   # scheduled | declined | deleted | logged | clarification_sent | pending_review
+    # processing -> scheduled | declined | pending_review | clarification_sent | logged | flagged | failed
+    action:     str
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -127,6 +134,7 @@ class PendingAction(SQLModel, table=True):
     action_type: str                                    # "schedule_event" | "delete_email" | ...
     payload:     str                                    # JSON-serialised action parameters
     description: str                                    # Human-readable summary for the UI
-    status:      str = Field(default="REQUIRES_REVIEW") # → CONFIRMED | CANCELLED | EXPIRED
+    # REQUIRES_REVIEW → EXECUTING → CONFIRMED | FAILED, or → CANCELLED | EXPIRED (see src/hitl.py)
+    status:      str = Field(default="REQUIRES_REVIEW")
     expires_at:  datetime                               # Auto-cancel after N minutes if no response
     created_at:  datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

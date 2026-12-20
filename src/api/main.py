@@ -34,13 +34,16 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
+import secrets
 import time
 import uuid as _uuid
 from contextlib import asynccontextmanager
 from datetime import timezone
 
 import structlog
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, select
 
 import src.db as db_module
@@ -56,15 +59,20 @@ from src.api.schemas import (
     RunResponse,
 )
 from src.db import AgentLog, Event, PendingAction, get_async_session
-from src.hitl import HITLManager
-from src.llm_client import get_llm
+from src.hitl import (
+    ActionConflict,
+    ActionExpired,
+    ActionNotFound,
+    ActionNotPending,
+    HITLManager,
+)
+from src.llm_client import LLMNotConfigured, get_llm
 from src.logger import configure_logging
 from src.supervisor import dispatch
 from src.tasks import expire_stale_loop
 from src.tools.calendar import SQLiteCalendarAdapter
 from src.tools.contests import AggregatingContestProvider, CodeforcesProvider, LeetCodeProvider
 from src.tools.email import StubEmailAdapter
-from fastapi.middleware.cors import CORSMiddleware
 
 log = structlog.get_logger(__name__)
 
@@ -172,38 +180,91 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="AI Productivity Agent v3.0",
+    title="AI Productivity Agent",
     description=(
         "Hardened AI agent for contest scheduling and email triage. "
         "Implements Human-in-the-Loop (HITL) for high-stakes actions."
     ),
-    version="3.0.0",
+    version="3.1.0",
     lifespan=lifespan,
 )
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=os.getenv("CORS_ORIGINS", "*").split(","),
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+
+
+def cors_settings() -> dict:
+    """
+    CORS policy. Local dev origins by default; set CORS_ORIGINS (comma-separated) to change.
+
+    Credentials are never allowed: the API uses a header key, not cookies, and combining a
+    wildcard origin with credentials lets any website make authenticated browser calls.
+    """
+    raw = os.getenv("CORS_ORIGINS", "")
+    origins = [o.strip() for o in raw.split(",") if o.strip()] or [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ]
+    return {
+        "allow_origins": origins,
+        "allow_credentials": False,
+        "allow_methods": ["GET", "POST", "OPTIONS"],
+        "allow_headers": ["Content-Type", "X-API-Key", "X-Request-ID"],
+        "expose_headers": ["X-Request-ID", "X-Process-Time-Ms"],
+    }
+
+
+app.add_middleware(CORSMiddleware, **cors_settings())
+
+
+# ==============================================================================
+# Authentication (optional)
+# ==============================================================================
+
+
+async def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
+    """
+    If API_KEY is set, every protected route must send a matching ``X-API-Key`` header.
+    Unset = open (local development). Read per request so rotating the key needs no code change.
+    """
+    expected = os.getenv("API_KEY")
+    if not expected:
+        return
+    # Compare as bytes, in constant time (compare_digest rejects non-ASCII str).
+    if not x_api_key or not secrets.compare_digest(x_api_key.encode(), expected.encode()):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing API key.",
+            headers={"WWW-Authenticate": "ApiKey"},
+        )
+
+
+protected = [Depends(require_api_key)]
 
 # ==============================================================================
 # Middleware — per-request latency logging (Phase 5)
 # ==============================================================================
 
 
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
 @app.middleware("http")
 async def request_logger_middleware(request: Request, call_next):
     """
-    Measure end-to-end latency for every HTTP request.
+    Per-request correlation id + latency.
 
-    Emits a structured log line:
-        {"event": "request", "method": "POST", "path": "/agent/run",
-         "status": 200, "duration_ms": 42}
-
-    Sets X-Process-Time-Ms response header for client-side monitoring.
+    * Honors an inbound ``X-Request-ID`` only if it is a short, safe token (log-injection
+      guard); otherwise generates one. It is bound into every log line for the request,
+      echoed in the response header, and quoted in 500 responses so a user's report can be
+      matched to server logs.
+    * Emits one structured line: method, path, status, duration_ms.
     """
+    inbound = request.headers.get("x-request-id", "")
+    request_id = inbound if _REQUEST_ID_RE.match(inbound) else _uuid.uuid4().hex
+    request.state.request_id = request_id
+    structlog.contextvars.clear_contextvars()
+    structlog.contextvars.bind_contextvars(request_id=request_id)
+
     start = time.perf_counter()
     response = await call_next(request)
     duration_ms = int((time.perf_counter() - start) * 1000)
@@ -216,6 +277,7 @@ async def request_logger_middleware(request: Request, call_next):
         duration_ms=duration_ms,
     )
     response.headers["X-Process-Time-Ms"] = str(duration_ms)
+    response.headers["X-Request-ID"] = request_id
     return response
 
 
@@ -227,11 +289,12 @@ async def request_logger_middleware(request: Request, call_next):
 @app.get("/health", tags=["Ops"])
 async def health():
     """Liveness probe — always returns 200 if the server is running."""
-    return {"status": "ok", "version": "3.0.0"}
+    return {"status": "ok", "version": "3.1.0"}
 
 
 @app.get(
     "/metrics",
+    dependencies=protected,
     response_model=MetricsResponse,
     tags=["Ops"],
     summary="Lightweight operational metrics snapshot",
@@ -268,6 +331,7 @@ async def metrics_endpoint(_: Request) -> MetricsResponse:
 
 @app.post(
     "/agent/run",
+    dependencies=protected,
     response_model=RunResponse,
     tags=["Agent"],
     summary="Dispatch a user request to the appropriate agent",
@@ -295,10 +359,21 @@ async def run_agent(body: RunRequest, request: Request) -> RunResponse:
             contest_agent=getattr(request.app.state, "contest_agent", None),
             email_agent=getattr(request.app.state, "email_agent", None),
             llm=getattr(request.app.state, "llm", None),
+            user_timezone=body.user_timezone,
         )
-    except Exception as exc:
-        log.error("run_agent_error", error=str(exc), user_input=body.user_input[:80])
-        raise HTTPException(status_code=500, detail=f"Agent error: {exc}")
+    except LLMNotConfigured:
+        raise HTTPException(
+            status_code=503,
+            detail="The language model is not configured on this server (GOOGLE_API_KEY is missing).",
+        ) from None
+    except Exception:
+        # Full traceback goes to the logs (with request_id); the client gets no internals.
+        log.exception("run_agent_error", input_chars=len(body.user_input))
+        request_id = getattr(request.state, "request_id", "unknown")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Internal agent error. Quote request id {request_id} when reporting it.",
+        ) from None
 
     duration_ms = int((time.perf_counter() - t0) * 1000)
 
@@ -325,6 +400,7 @@ async def run_agent(body: RunRequest, request: Request) -> RunResponse:
 
 @app.post(
     "/agent/confirm/{action_id}",
+    dependencies=protected,
     response_model=ConfirmResponse,
     tags=["HITL"],
     summary="Confirm or cancel a pending HITL action",
@@ -342,21 +418,21 @@ async def confirm_action(
 
     Error responses:
       404 — action_id not found
-      409 — action already resolved (CONFIRMED / CANCELLED)
+      409 — already resolved, or confirmed but no longer applicable (slot taken meanwhile)
       410 — action expired (past expires_at)
     """
     hitl: HITLManager = request.app.state.hitl_manager
     try:
         message = await hitl.confirm(action_id, body.decision)
-    except ValueError as exc:
-        err = str(exc).lower()
-        if "not found" in err:
-            raise HTTPException(status_code=404, detail=str(exc))
-        if "already in state" in err:
-            raise HTTPException(status_code=409, detail=str(exc))
-        if "expired" in err:
-            raise HTTPException(status_code=410, detail=str(exc))
-        raise HTTPException(status_code=400, detail=str(exc))
+    except ActionNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except ActionNotPending as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except ActionExpired as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from None
+    except ActionConflict as exc:
+        # Valid request, but the world changed since it was staged (e.g. slot now taken).
+        raise HTTPException(status_code=409, detail=str(exc)) from None
 
     status = "CONFIRMED" if body.decision == "confirm" else "CANCELLED"
     return ConfirmResponse(action_id=action_id, status=status, message=message)
@@ -364,6 +440,7 @@ async def confirm_action(
 
 @app.get(
     "/agent/pending",
+    dependencies=protected,
     response_model=PendingListResponse,
     tags=["HITL"],
     summary="List all pending HITL actions awaiting user confirmation",

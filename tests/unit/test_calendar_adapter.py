@@ -12,14 +12,10 @@ Exit criteria (Phase 1, Design Doc):
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone, timedelta
-
-import pytest
+from datetime import datetime, timedelta, timezone
 
 from src.db import Event
 from src.parsers import ConflictInfo
-from src.tools.calendar import SQLiteCalendarAdapter
-
 
 # ---------------------------------------------------------------------------
 # Helpers

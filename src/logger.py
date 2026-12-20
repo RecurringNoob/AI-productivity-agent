@@ -17,28 +17,21 @@ import sys
 import structlog
 
 
-def _add_logger_name(logger, method_name, event_dict):
-    """
-    Custom processor to inject the logger name into the event dict.
+class _NamedPrintLogger(structlog.PrintLogger):
+    """PrintLogger that remembers the name passed to ``structlog.get_logger(__name__)``."""
 
-    structlog.stdlib.add_logger_name only works when the underlying logger
-    is a stdlib Logger (has a .name attribute). PrintLogger does not have
-    .name, so we extract it from the '_logger' key that structlog injects
-    when get_logger(__name__) is called, falling back to "unknown".
-    """
-    record = event_dict.get("_record")
-    if record is not None:
-        event_dict["logger"] = record.name
-    else:
-        # get_logger(__name__) stores the name as the first positional arg
-        # in the bound logger's context under the key structlog uses internally.
-        # The safest cross-version approach: read from the logger object itself.
-        name = getattr(logger, "_logger", None)
-        if name is None:
-            name = getattr(logger, "name", None)
-        # PrintLogger wraps a file; its repr contains no name.
-        # Fall back to the module path stored in the context if present.
-        event_dict["logger"] = event_dict.pop("logger", name or "app")
+    def __init__(self, name: str | None = None, file=None) -> None:
+        super().__init__(file=file)
+        self.name = name
+
+
+def _named_logger_factory(*args):
+    return _NamedPrintLogger(args[0] if args else None, sys.stdout)
+
+
+def _add_logger_name(logger, method_name, event_dict):
+    """Inject the originating module name (e.g. ``src.hitl``) as the ``logger`` key."""
+    event_dict["logger"] = getattr(logger, "name", None) or "app"
     return event_dict
 
 
@@ -47,6 +40,7 @@ def configure_logging(log_level: str = "INFO") -> None:
     Configure structlog for structured JSON output to stdout.
 
     Processors applied in order:
+    0. merge_contextvars   — adds request_id (and anything bound per request)
     1. add_log_level       — adds "level" key
     2. _add_logger_name    — adds "logger" key (PrintLogger-safe)
     3. TimeStamper         — adds ISO-8601 "timestamp" key
@@ -56,6 +50,7 @@ def configure_logging(log_level: str = "INFO") -> None:
     7. JSONRenderer        — serialises the entire event dict to JSON
     """
     processors: list = [
+        structlog.contextvars.merge_contextvars,  # request_id etc., bound per request
         structlog.stdlib.add_log_level,
         _add_logger_name,
         structlog.processors.TimeStamper(fmt="iso"),
@@ -70,7 +65,7 @@ def configure_logging(log_level: str = "INFO") -> None:
         wrapper_class=structlog.make_filtering_bound_logger(
             getattr(logging, log_level.upper(), logging.INFO)
         ),
-        logger_factory=structlog.PrintLoggerFactory(file=sys.stdout),
+        logger_factory=_named_logger_factory,
         cache_logger_on_first_use=True,
     )
 

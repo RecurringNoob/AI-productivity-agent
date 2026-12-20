@@ -13,15 +13,12 @@ Exit criteria (Phase 2, Design Doc §8.3):
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
-
-import pytest
 
 from src.agents.email import EmailAgent
 from src.hitl import HITLManager
 from src.parsers import EmailClassification, EmailDTO
-from src.tools.calendar import SQLiteCalendarAdapter
 from src.tools.email import StubEmailAdapter
 
 # Fixed meeting time — parseable by dateparser deterministically
@@ -144,7 +141,10 @@ class TestEmailAgentMeetingRequest:
         assert any(r["action"] == "declined" for r in report)
         # Verify reply mentions being busy
         assert len(single_email.replies) == 1
-        assert "booked" in single_email.replies[0]["body"].lower() or "already" in single_email.replies[0]["body"].lower()
+        body = single_email.replies[0]["body"].lower()
+        assert "not available" in body
+        # Privacy: an outside sender must not learn what is on the calendar.
+        assert "utc" not in body and "14:00" not in body and "15:00" not in body
 
 
 class TestEmailAgentSpam:
@@ -274,8 +274,7 @@ class TestEmailAgentFIFOArbitration:
         # Check replies
         replies_by_id = {r["email_id"]: r["body"] for r in multi_email.replies}
         assert "Confirmed" in replies_by_id.get("email-early", "")
-        assert "booked" in replies_by_id.get("email-late", "").lower() or \
-               "already" in replies_by_id.get("email-late", "").lower()
+        assert "not available" in replies_by_id.get("email-late", "").lower()
 
 
 class TestEmailAgentGeneral:

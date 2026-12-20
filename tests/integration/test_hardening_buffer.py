@@ -13,19 +13,16 @@ Exit criteria (Phase 3):
   ✓ 15-min buffer blocks a meeting starting 10 min after another
   ✓ 0-min buffer allows the same scenario
   ✓ Large gap always succeeds regardless of buffer
-  ✓ EmailAgent.reduce applies travel_buffer_minutes from EmailClassification
+  ✓ EmailAgent applies the *configured* travel buffer (never one supplied by the model)
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
-
-import pytest
 
 from src.agents.email import EmailAgent
 from src.hitl import HITLManager
-from src.parsers import EmailClassification, EmailDTO
-from src.tools.calendar import SQLiteCalendarAdapter
+from src.parsers import EmailClassificationLLM, EmailDTO
 from src.tools.email import StubEmailAdapter
 
 # Reference event: 2:00 PM – 3:00 PM
@@ -85,7 +82,7 @@ class TestSoftConflictBuffer:
         await calendar_adapter.create_event("Meeting A", PM2, PM3, "manual")
 
         # Starts exactly 15 min after end, with 15-min buffer:
-        # query_start = 3:15 - 15 = 3:00 PM, which overlaps with [2:00, 3:00) ? 
+        # query_start = 3:15 - 15 = 3:00 PM, which overlaps with [2:00, 3:00) ?
         # condition: event.end_time > query_start → 3:00 > 3:00 is FALSE → no conflict
         new_start = PM3 + timedelta(minutes=15)  # exactly 15 min gap
         new_end   = PM3 + timedelta(hours=2)
@@ -109,116 +106,59 @@ class TestSoftConflictBuffer:
         assert conflict is not None
 
 
+def _agent_for(calendar_adapter, stub, raw_time: str, *, buffer_minutes: int) -> EmailAgent:
+    """Mock model proposes only intent/title/time-phrase; the buffer is trusted config."""
+    proposal = EmailClassificationLLM(
+        intent="MEETING_REQUEST", meeting_title="Quick Meeting", meeting_time_raw=raw_time
+    )
+    mock_chain = AsyncMock()
+    mock_chain.ainvoke = AsyncMock(return_value=proposal)
+    mock_llm = MagicMock()
+    mock_llm.with_structured_output = MagicMock(return_value=mock_chain)
+    return EmailAgent(
+        email_adapter=stub,
+        calendar_adapter=calendar_adapter,
+        hitl_manager=HITLManager(calendar_adapter=calendar_adapter, email_adapter=stub),
+        llm=mock_llm,
+        user_now=USER_NOW,
+        travel_buffer_minutes=buffer_minutes,
+    )
+
+
+def _inbox(stub: StubEmailAdapter, email_id: str, body: str) -> None:
+    email = EmailDTO(
+        id=email_id, sender="dave@example.com", subject="Meeting?", body=body, received_at=USER_NOW
+    )
+
+    async def inbox():
+        return [email]
+
+    stub.get_unread = inbox
+
+
 class TestEmailAgentBufferIntegration:
 
-    async def test_email_agent_applies_classification_buffer(self, calendar_adapter):
+    async def test_email_agent_applies_configured_buffer(self, calendar_adapter):
         """
-        Improvement 4 integration test:
-        EmailClassification.travel_buffer_minutes flows through to safe_schedule.
-
-        Scenario:
-          - Existing meeting 2–3 PM
-          - Email requests meeting at 3:10 PM with travel_buffer_minutes=20
-          - 20-min buffer [3:10 - 20 = 2:50 PM] overlaps [2:00–3:00 PM]
-          - Result: declined (conflict detected via buffer)
+        Existing meeting 2-3 PM; email asks for 3:10 PM; configured buffer is 20 min.
+        3:10 - 20min = 2:50 PM overlaps 2-3 PM -> declined via the buffer.
         """
-        # Pre-fill calendar
         await calendar_adapter.create_event("Prior Meeting", PM2, PM3, "manual")
-
-        new_start = PM3 + timedelta(minutes=10)  # 3:10 PM
-        new_end   = new_start + timedelta(hours=1)
-
         stub = StubEmailAdapter()
-        req_email = EmailDTO(
-            id="email-buffer-001",
-            sender="dave@example.com",
-            subject="Quick meeting?",
-            body=f"Let's meet at 3:10 PM on June 20",
-            received_at=USER_NOW,
-        )
+        _inbox(stub, "email-buffer-001", "Let's meet 2026-06-20 15:10")
+        agent = _agent_for(calendar_adapter, stub, "2026-06-20 15:10", buffer_minutes=20)
 
-        async def inbox():
-            return [req_email]
+        report = (await agent.run())["action_report"]
 
-        stub.get_unread = inbox
-
-        # Pre-built classification (bypass LLM)
-        c = EmailClassification(
-            email_id="email-buffer-001",
-            intent="MEETING_REQUEST",
-            meeting_title="Quick Meeting",
-            meeting_time_raw=None,  # start/end set directly
-            travel_buffer_minutes=20,   # larger-than-default buffer
-            received_at=USER_NOW,
-            start=new_start,
-            end=new_end,
-        )
-        mock_chain = AsyncMock()
-        mock_chain.ainvoke = AsyncMock(return_value=c)
-        mock_llm = MagicMock()
-        mock_llm.with_structured_output = MagicMock(return_value=mock_chain)
-
-        hitl = HITLManager(calendar_adapter=calendar_adapter, email_adapter=stub)
-        agent = EmailAgent(
-            email_adapter=stub,
-            calendar_adapter=calendar_adapter,
-            hitl_manager=hitl,
-            llm=mock_llm,
-            user_now=USER_NOW,
-        )
-        result = await agent.run()
-
-        report = result["action_report"]
-        assert any(r["action"] == "declined" for r in report), (
-            f"Expected declined due to 20-min buffer, got: {report}"
-        )
+        assert any(r["action"] == "declined" for r in report), report
 
     async def test_email_agent_zero_buffer_allows_adjacent(self, calendar_adapter):
-        """
-        With travel_buffer_minutes=0, a meeting immediately after another is allowed.
-        """
+        """With a configured buffer of 0, a meeting starting exactly when another ends is allowed."""
         await calendar_adapter.create_event("Prior Meeting", PM2, PM3, "manual")
-
-        # Request meeting exactly when prior meeting ends: 3:00 PM
         stub = StubEmailAdapter()
-        req_email = EmailDTO(
-            id="email-nobuffer-001",
-            sender="dave@example.com",
-            subject="Immediate follow-up",
-            body="Can we meet right at 3 PM?",
-            received_at=USER_NOW,
-        )
+        _inbox(stub, "email-nobuffer-001", "Right at 2026-06-20 15:00?")
+        agent = _agent_for(calendar_adapter, stub, "2026-06-20 15:00", buffer_minutes=0)
 
-        async def inbox():
-            return [req_email]
+        report = (await agent.run())["action_report"]
 
-        stub.get_unread = inbox
-
-        c = EmailClassification(
-            email_id="email-nobuffer-001",
-            intent="MEETING_REQUEST",
-            meeting_title="Follow-up",
-            travel_buffer_minutes=0,    # no buffer
-            received_at=USER_NOW,
-            start=PM3,                  # 3:00 PM (adjacent to prior meeting end)
-            end=PM3 + timedelta(hours=1),
-        )
-        mock_chain = AsyncMock()
-        mock_chain.ainvoke = AsyncMock(return_value=c)
-        mock_llm = MagicMock()
-        mock_llm.with_structured_output = MagicMock(return_value=mock_chain)
-
-        hitl = HITLManager(calendar_adapter=calendar_adapter, email_adapter=stub)
-        agent = EmailAgent(
-            email_adapter=stub,
-            calendar_adapter=calendar_adapter,
-            hitl_manager=hitl,
-            llm=mock_llm,
-            user_now=USER_NOW,
-        )
-        result = await agent.run()
-
-        report = result["action_report"]
-        assert any(r["action"] == "scheduled" for r in report), (
-            f"Expected scheduled (no buffer), got: {report}"
-        )
+        assert any(r["action"] == "scheduled" for r in report), report
