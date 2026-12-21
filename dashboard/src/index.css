@@ -1,0 +1,66 @@
+:root {
+  --bg:          #080B10;
+  --surface:     #0E1318;
+  --surface-2:   #141C24;
+  --surface-3:   #1A2530;
+  --border:      #1E2D3D;
+  --border-2:    #243545;
+
+  --cyan:        #00E5FF;
+  --cyan-dim:    rgba(0, 229, 255, 0.10);
+  --cyan-glow:   rgba(0, 229, 255, 0.30);
+  --green:       #00FF9D;
+  --green-dim:   rgba(0, 255, 157, 0.10);
+  --amber:       #FFB800;
+  --amber-dim:   rgba(255, 184, 0, 0.10);
+  --red:         #FF3D5A;
+  --red-dim:     rgba(255, 61, 90, 0.10);
+
+  --text:        #E8F4F8;
+  --text-2:      #8DA9B8;   /* was #5A7A8A (≈4:1); ≈7:1 on the panel background */
+  --text-3:      #587584;   /* was #2D4A5A (≈2:1): placeholders and ids stay legible */
+
+  --font-display: 'Orbitron', monospace;
+  --font-mono:    'IBM Plex Mono', monospace;
+  --font-body:    'IBM Plex Sans', sans-serif;
+
+  --header-h:    60px;
+  --left-w:      248px;
+  --right-w:     304px;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body, #root {
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Noise overlay */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.035'/%3E%3C/svg%3E");
+  pointer-events: none;
+  z-index: 9999;
+  opacity: 0.5;
+}
+
+::-webkit-scrollbar { width: 3px; height: 3px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border-2); border-radius: 2px; }
+
+button { cursor: pointer; font-family: inherit; }
+input, textarea { font-family: inherit; }

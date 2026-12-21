@@ -1,0 +1,224 @@
+.panel {
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  height: 100%;
+}
+
+.panelHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  flex-shrink: 0;
+}
+
+.panelTitle {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 2px;
+  transition: all 0.3s;
+}
+
+.badgeAmber { background: var(--amber-dim); color: var(--amber); }
+.badgeGreen { background: var(--green-dim); color: var(--green); }
+
+.scroll {
+  overflow-y: auto;
+  flex: 1;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Empty */
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 60px 20px;
+  text-align: center;
+  color: var(--text-3);
+  flex: 1;
+}
+
+.emptyIcon { font-size: 30px; opacity: 0.35; }
+
+.emptyText {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.emptySub {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+/* Card */
+.card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--amber);
+  border-radius: 0 4px 4px 0;
+  overflow: hidden;
+  transition: border-left-color 0.3s;
+}
+
+.cardConfirming { border-left-color: var(--green); }
+.cardUndoing    { border-left-color: var(--red); }
+
+.cardTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px 6px;
+}
+
+.typeLabel {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--amber);
+}
+
+.shortId {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.expiryTrack {
+  height: 2px;
+  background: var(--border);
+  margin: 0 12px 10px;
+  border-radius: 1px;
+  overflow: hidden;
+}
+
+.expiryBar {
+  height: 100%;
+  border-radius: 1px;
+}
+
+.desc {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-2);
+  line-height: 1.6;
+  padding: 0 12px 10px;
+  white-space: pre-wrap;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  max-height: 100px;
+  overflow-y: auto;
+}
+
+.ctaRow {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 0 12px 12px;
+}
+
+.ctaBtn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 4px;
+  border-radius: 2px;
+  font-family: var(--font-display);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  transition: all 0.15s;
+  border: 1px solid;
+}
+
+.ctaBtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.confirmBtn {
+  background: var(--green-dim);
+  border-color: rgba(0,255,157,0.25);
+  color: var(--green);
+}
+
+.confirmBtn:hover:not(:disabled) {
+  background: rgba(0,255,157,0.2);
+  box-shadow: 0 0 12px rgba(0,255,157,0.15);
+}
+
+.undoBtn {
+  background: var(--red-dim);
+  border-color: rgba(255,61,90,0.25);
+  color: var(--red);
+}
+
+.undoBtn:hover:not(:disabled) {
+  background: rgba(255,61,90,0.2);
+  box-shadow: 0 0 12px rgba(255,61,90,0.15);
+}
+
+/* Held because the email looked like a prompt-injection attempt */
+.cardFlagged {
+  border-left-color: var(--red);
+  background: linear-gradient(180deg, var(--red-dim), var(--surface-2) 60%);
+}
+
+.cardFlagged .typeLabel { color: var(--red); }
+
+.flagRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 0 12px 8px;
+}
+
+.flagTag,
+.signal {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  padding: 2px 6px;
+  border-radius: 2px;
+}
+
+.flagTag {
+  font-weight: 700;
+  color: var(--bg);
+  background: var(--red);
+}
+
+.signal {
+  color: var(--red);
+  border: 1px solid rgba(255, 61, 90, 0.35);
+  background: var(--red-dim);
+}

@@ -1,4 +1,4 @@
-.PHONY: help install lint fmt test cov run migrate demo serve-demo screenshots docker clean
+.PHONY: help install lint fmt test cov run migrate demo serve-demo dashboard screenshots docker clean
 PY ?= python
 
 help:  ## list targets
@@ -30,6 +30,9 @@ demo:  ## offline end-to-end walkthrough, no API key needed
 
 serve-demo:  ## the real API on :8000 with offline stand-ins; open /docs
 	$(PY) -m scripts.demo_server
+
+dashboard:  ## React dashboard on :5173 (start `make serve-demo` first)
+	cd dashboard && npm install && npm run dev
 
 screenshots:  ## regenerate docs/images from the real app (see tools/screenshots)
 	$(PY) tools/screenshots/make_screenshots.py
