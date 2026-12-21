@@ -14,6 +14,9 @@ fixed demo inbox with a prompt-injection attempt in it. Click "Try it out" in th
     GET  /agent/pending                                                -> what is waiting for you
     POST /agent/confirm/{id}                                           -> approve or cancel
 
+Run "Book the marathon" BEFORE "Check my inbox", then confirm the marathon: triage accepts a
+design-review meeting inside the marathon's window, so the confirm is refused with a 409.
+
 State lives in a temporary database that is discarded when the server stops.
 """
 from __future__ import annotations
@@ -36,7 +39,7 @@ def stand_ins(base: datetime) -> dict:
     """Replacements for the three names ``src.api.main`` uses to reach the outside world."""
     return {
         "get_llm": lambda: ScriptedModel(base),
-        "StubEmailAdapter": lambda: DemoInbox(make_inbox(base)),
+        "StubEmailAdapter": lambda: DemoInbox(make_inbox(base, with_design_review=True)),
         "AggregatingContestProvider": lambda providers: FixedContests(make_contests(base)),
     }
 

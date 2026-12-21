@@ -43,8 +43,8 @@ async def test_email_flow_summarises_and_holds_the_attack_for_review(client):
     out = await run(client, "Check my inbox")
     assert out["agent_used"] == "EMAIL_AGENT"
     assert out["response"] == (
-        "Email triage complete: 5 emails processed "
-        "(1 scheduled, 1 declined (slot busy), 2 held for your review, 1 asked to clarify)."
+        "Email triage complete: 6 emails processed "
+        "(2 scheduled, 1 declined (slot busy), 2 held for your review, 1 asked to clarify)."
     )
 
     pending = (await client.get("/agent/pending")).json()
@@ -60,3 +60,16 @@ async def test_email_flow_summarises_and_holds_the_attack_for_review(client):
 async def test_general_requests_get_a_helpful_offline_answer(client):
     out = await run(client, "what's the weather like?")
     assert out["agent_used"] == "GENERAL" and "offline demo model" in out["response"]
+
+
+async def test_a_held_contest_is_refused_once_triage_books_over_it(client):
+    """The story the dashboard tells, reproducible with API calls alone."""
+    marathon = (await run(client, "Book the marathon"))["pending_action_id"]
+    await run(client, "Check my inbox")          # books 'Design review' inside the marathon window
+
+    r = await client.post(f"/agent/confirm/{marathon}", json={"decision": "confirm"})
+
+    assert r.status_code == 409
+    assert "Design review" in r.json()["detail"]
+    metrics = (await client.get("/metrics")).json()
+    assert metrics["pending_failed"] == 1
