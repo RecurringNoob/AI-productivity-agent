@@ -11,6 +11,11 @@ An agentic backend that **schedules coding contests** and **triages email** for 
 
 The answer is in the architecture. The model is allowed to *propose*; deterministic code *validates*; a human *approves* anything risky; and every write is atomic and idempotent.
 
+<p align="center">
+  <img src="docs/images/dashboard.png" alt="The Mission Control dashboard: counters by outcome, an agent terminal showing a contest held for approval and an email triage summary, and a pending-actions column with a red FLAGGED card for an email held as a suspected prompt injection." width="860">
+</p>
+<p align="center"><sub>The dashboard (<a href="dashboard">dashboard/</a>) against the offline demo API. The red card is an email held as a suspected prompt injection, with the heuristics that fired.</sub></p>
+
 ## See it work in 30 seconds (no API key)
 
 ```bash
@@ -95,7 +100,7 @@ The demo swaps Gemini for a scripted stand-in that is **deliberately gullible**:
 make serve-demo      # the real FastAPI app on :8000, with the same stand-ins; then open /docs
 ```
 
-This is the production app, not a mock: same routes, agents and database code. Only the edges are swapped (a scripted model, a fixed contest list, a demo inbox that includes an attack). Click **Try it out**.
+This is the production app, not a mock: same routes, agents and database code. Only the edges are swapped (a scripted model, a fixed contest list, a demo inbox that includes an attack). Click **Try it out**. Run "Book the marathon" *before* "Check my inbox" to reproduce the conflict shown below.
 
 <p align="center">
   <img src="docs/images/api-overview.png" alt="Swagger UI for the AI Productivity Agent API, grouped into Agent, HITL and Ops, each with a one-line description." width="760">
@@ -104,7 +109,7 @@ This is the production app, not a mock: same routes, agents and database code. O
 **Triage an inbox.** The response says what happened to every email. `user_timezone` makes "tomorrow at 2pm" mean the sender's tomorrow, in your zone.
 
 <p align="center">
-  <img src="docs/images/api-email-triage.png" alt="POST /agent/run with a Kolkata time zone returns: Email triage complete: 5 emails processed (1 scheduled, 1 declined (slot busy), 2 held for your review, 1 asked to clarify)." width="760">
+  <img src="docs/images/api-email-triage.png" alt="POST /agent/run with a Kolkata time zone returns: Email triage complete: 6 emails processed (2 scheduled, 1 declined (slot busy), 2 held for your review, 1 asked to clarify)." width="760">
 </p>
 
 **See what is waiting for a human.** The flagged meeting lists exactly which injection heuristics fired, and its time is the attacker's 16:00 IST converted to UTC.
@@ -113,13 +118,30 @@ This is the production app, not a mock: same routes, agents and database code. O
   <img src="docs/images/api-pending-review.png" alt="GET /agent/pending lists three actions: a 5-hour contest awaiting approval, a meeting request flagged for override_instructions, persona_change, label_steering and concealment, and a spam deletion." width="760">
 </p>
 
-**Approval is conflict-safe.** The owner booked a dentist appointment while the contest waited; confirming it now fails with a `409` instead of double-booking.
+**Approval is conflict-safe.** While the contest waited, triage accepted a design-review meeting inside its window; confirming the contest now fails with a `409` instead of double-booking.
 
 <p align="center">
-  <img src="docs/images/api-confirm-conflict.png" alt="POST /agent/confirm returns 409 Conflict: Slot is no longer available, it now conflicts with Dentist. Nothing was scheduled." width="760">
+  <img src="docs/images/api-confirm-conflict.png" alt="POST /agent/confirm returns 409 Conflict: Slot is no longer available, it now conflicts with 'Design review'. Nothing was scheduled." width="760">
 </p>
 
 <sub>Every image is captured from the running software, not mocked up. `make screenshots` regenerates them (see [tools/screenshots](tools/screenshots)); dates reflect when they were generated.</sub>
+
+## Dashboard
+
+A React front end for the same API: dispatch instructions, see what the system did, and approve or cancel what it held back. It needs no API key either.
+
+```bash
+make serve-demo      # terminal 1: the offline API
+make dashboard       # terminal 2: http://localhost:5173, then press Connect
+```
+
+Run "Book the marathon", then "Check my inbox", then **Confirm** the marathon. The API refuses (a meeting now occupies its window); the dashboard shows the reason, clears the card and counts it as *Failed*:
+
+<p align="center">
+  <img src="docs/images/dashboard-conflict.png" alt="The dashboard after confirming the marathon contest: a red toast says Slot is no longer available because it conflicts with Design review; the Failed counter is 1 and the contest card has left the pending column, while the flagged injection email remains." width="860">
+</p>
+
+Every assumption the UI makes about the API's JSON lives in one small tested module, and a backend test fails if the dashboard references a field the API doesn't return ([details](dashboard/README.md)).
 
 ## What's interesting here
 
@@ -225,12 +247,13 @@ All variables are documented in [`.env.example`](.env.example). The important on
 ## Testing
 
 ```bash
-make test      # 320 tests
+make test      # 327 tests
 make cov       # branch coverage, fails under 90%  (currently 96%)
 make lint
+(cd dashboard && npm test)   # 21 tests for the dashboard's API contract adapter
 ```
 
-No test touches the network: LLMs are mocked, HTTP uses `httpx.MockTransport`. Concurrency tests run against a real file-backed SQLite database (the suite's shared-connection in-memory DB can't prove transactional isolation; see [DESIGN §4](docs/DESIGN.md#4-concurrency-and-consistency)). CI runs lint, tests on Python 3.11 and 3.12, a migration up/down/up check, the offline demo, and a Docker build-and-health-check.
+No test touches the network: LLMs are mocked, HTTP uses `httpx.MockTransport`. Concurrency tests run against a real file-backed SQLite database (the suite's shared-connection in-memory DB can't prove transactional isolation; see [DESIGN §4](docs/DESIGN.md#4-concurrency-and-consistency)). CI runs lint, tests on Python 3.11 and 3.12, a migration up/down/up check, the offline demo, a dashboard job (lint, unit tests, production build), and a Docker build-and-health-check.
 
 ## Project layout
 
@@ -246,6 +269,7 @@ src/
   db.py  tasks.py  llm_client.py  logger.py  parsers.py
 migrations/       Alembic (0001-0004)
 scripts/          offline demo (demo.py), offline API (demo_server.py), shared stand-ins
+dashboard/        React + Vite front end (Mission Control)
 tools/screenshots regenerates docs/images from the real app
 tests/            unit · integration · api
 docs/DESIGN.md    architecture, threat model, decision log, limitations
@@ -259,6 +283,7 @@ Stated up front, details in [DESIGN §7](docs/DESIGN.md#7-known-limitations):
 - **Email is a stub.** The agent targets an `EmailAdapter` interface; a fixed demo inbox is provided, but no real mailbox (Gmail) is wired up yet.
 - **SQLite only.** Only SQLite is tested. PostgreSQL is a plausible next step, but `asyncpg` is not included and nothing has been run against it.
 - **Injection tripwire is heuristic**; the structural layers are what bound the damage.
+- **Dashboard** polls every 10 s (no push) and has no login: auth is the API's single shared key, held in memory only.
 
 ## License
 

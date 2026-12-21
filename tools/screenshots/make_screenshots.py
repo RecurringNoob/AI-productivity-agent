@@ -11,6 +11,11 @@ What is captured (nothing is mocked up):
   api-*.png                          the actual Swagger UI of the actual FastAPI app, driven
                                      by Playwright against `scripts.demo_server` (scripted
                                      model + fixed data; see scripts/standins.py)
+  dashboard*.png                     the actual React dashboard (dashboard/), built and driven by
+                                     Playwright against the same demo server. The capture asserts
+                                     what the UI shows (pending cards, flagged card, counters,
+                                     refused confirm) before photographing it, so it doubles as a
+                                     smoke test: it refuses to photograph a broken dashboard.
   social-preview.png                 1280x640 card for GitHub's "Social preview" setting,
                                      containing a real excerpt of the demo output
 
@@ -174,33 +179,28 @@ def post_json(path: str, body: dict) -> dict:
     return json.load(urllib.request.urlopen(req, timeout=30))
 
 
-def start_demo_server() -> tuple[subprocess.Popen, str]:
-    db_url = f"sqlite+aiosqlite:///{WORK / 'demo.db'}"
+def start_demo_server() -> subprocess.Popen:
+    db_url = f"sqlite+aiosqlite:///{WORK / f'demo-{time.time_ns()}.db'}"
     env = dict(os.environ, DEMO_DATABASE_URL=db_url, PORT=str(PORT), PYTHONWARNINGS="ignore")
     proc = subprocess.Popen([sys.executable, "-m", "scripts.demo_server"], cwd=ROOT, env=env,
                             stdout=(WORK / "server.log").open("w"), stderr=subprocess.STDOUT)
     for _ in range(80):
         try:
             urllib.request.urlopen(BASE + "/health", timeout=1)
-            return proc, db_url
+            return proc
         except Exception:
             time.sleep(0.25)
     proc.kill()
     raise SystemExit(f"demo server did not start; see {WORK / 'server.log'}")
 
 
-async def capture_swagger(browser, db_url: str) -> None:
+async def capture_swagger(browser) -> None:
     raw = WORK / "raw"
     raw.mkdir(exist_ok=True)
 
-    # State for the story: a long contest is waiting for approval, then the owner books a
-    # dentist appointment inside its window, then email triage runs.
+    # The story, using nothing but the API: a long contest is held for approval; then triage
+    # accepts a design-review meeting inside its window; confirming the contest is then refused.
     pid = post_json("/agent/run", {"user_input": "Book the marathon"})["pending_action_id"]
-    seed = ("import asyncio; from scripts.standins import today_base, at; "
-            "from src.tools.calendar import SQLiteCalendarAdapter as C; b = today_base(); "
-            "asyncio.run(C().create_event('Dentist', at(b, 12, 10), at(b, 12, 11), 'manual'))")
-    subprocess.run([sys.executable, "-c", seed], cwd=ROOT, check=True, capture_output=True,
-                   env=dict(os.environ, DATABASE_URL=db_url, PYTHONWARNINGS="ignore"))
 
     page = await browser.new_page(viewport={"width": 880, "height": 900}, device_scale_factor=DPR)
     await page.route(re.compile(r"^https?://(?!127\.0\.0\.1)"), swagger_assets)
@@ -227,7 +227,75 @@ async def capture_swagger(browser, db_url: str) -> None:
     await page.close()
 
 
-def browser_frame(img: Path, css_w: int) -> str:
+DASH = ROOT / "dashboard"
+
+
+async def capture_dashboard(browser) -> None:
+    """Build the dashboard, drive it against the running demo server, assert, photograph."""
+    subprocess.run(["npm", "run", "build"], cwd=DASH, check=True, capture_output=True)
+    preview = subprocess.Popen(["npx", "vite", "preview", "--port", "5173", "--strictPort"], cwd=DASH,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(80):
+            try:
+                urllib.request.urlopen("http://localhost:5173", timeout=1)
+                break
+            except Exception:
+                time.sleep(0.25)
+        raw = WORK / "raw"
+        raw.mkdir(exist_ok=True)
+        page = await browser.new_page(viewport={"width": 1280, "height": 960}, device_scale_factor=DPR)
+        await page.route(re.compile(r"^https?://(?!localhost|127\.0\.0\.1)"), lambda r: r.abort())
+        await page.goto("http://localhost:5173")
+        # The design has a ~2%-opacity film-grain overlay. It is invisible to the eye but makes the
+        # PNG ~5x larger, and every regeneration is kept forever in git history: hide it here.
+        await page.add_style_tag(content="body::before { display: none !important; }")
+        await page.get_by_label("API base URL").fill(f"http://localhost:{PORT}")
+        await page.get_by_role("button", name="Connect").click()
+        await page.get_by_text("✓ Connected").wait_for(timeout=10_000)
+
+        async def run(text: str) -> None:
+            box = page.locator("textarea")
+            await box.fill(text)
+            await box.press("Enter")
+            await page.locator("text=RUNNING").wait_for(state="detached", timeout=20_000)
+            await page.wait_for_timeout(500)
+
+        async def tiles() -> dict:
+            out = {}
+            for t in await page.locator("[class*=statCard]").all_inner_texts():
+                val, label = t.split("\n")[:2]
+                out[label.strip().lower()] = val.strip()
+            return out
+
+        await run("Book the marathon")
+        await run("Check my inbox and handle any meeting requests")
+        await page.wait_for_timeout(600)
+
+        # What the UI must show, or there is nothing worth photographing.
+        assert await page.locator("[class*=_card_]").count() == 3, "expected 3 pending cards"
+        assert await page.locator("[class*=cardFlagged]").count() == 1, "expected 1 flagged card"
+        chips = await page.locator("[class*=cardFlagged] [class*=signal]").all_inner_texts()
+        assert "override_instructions" in chips, chips
+        assert (await tiles()).get("awaiting") == "3", await tiles()
+        await page.screenshot(path=str(raw / "dashboard.png"))
+
+        marathon = page.locator("[class*=_card_]", has_text="Global Marathon Cup")
+        await marathon.get_by_role("button", name="✓ Confirm").click()
+        toast = page.get_by_text("Slot is no longer available").last
+        await toast.wait_for(timeout=10_000)
+        assert "Design review" in await toast.inner_text()
+        await page.wait_for_timeout(900)
+        assert await page.locator("[class*=_card_]", has_text="Global Marathon Cup").count() == 0
+        assert (await tiles()).get("failed") == "1", await tiles()
+        await page.screenshot(path=str(raw / "dashboard-conflict.png"))
+        await page.close()
+    finally:
+        preview.terminate()
+
+
+def browser_frame(img: Path, css_w: int, url: str, pad: int = 20) -> str:
+    """``pad`` is page margin around the capture: 20 for docs pages, 0 for a full-bleed app."""
     return f"""<!doctype html><meta charset="utf-8"><style>{font_faces()}
 html,body{{margin:0;background:transparent;font-family:Inter,sans-serif}}
 .stage{{padding:26px 30px 44px;display:inline-block}}
@@ -236,8 +304,8 @@ html,body{{margin:0;background:transparent;font-family:Inter,sans-serif}}
 .bar{{padding:10px 18px;background:#EEF1F4;border-bottom:1px solid #D6DCE2}}
 .pill{{display:inline-block;background:#fff;border:1px solid #D2D9E0;border-radius:999px;padding:5px 16px;
   font:500 13px Inter;color:#3A4655;min-width:260px}} .pill i{{font-style:normal;color:#8A97A6}}
-.content{{padding:20px 20px 24px;background:#fff}} img{{display:block;width:{css_w - 40}px}}
-</style><div class="stage"><div class="win"><div class="bar"><div class="pill"><i>http://</i>127.0.0.1:{PORT}/docs</div></div>
+.content{{padding:{pad}px {pad}px {pad + 4 if pad else 0}px;background:#fff}} img{{display:block;width:{css_w - 2 * pad}px}}
+</style><div class="stage"><div class="win"><div class="bar"><div class="pill"><i>http://</i>{url}</div></div>
 <div class="content"><img src="{img.as_uri()}"></div></div></div>"""
 
 
@@ -285,30 +353,39 @@ async def main() -> None:
     excerpt = [ln[4:] for ln in lines if re.match(r"^ {4}mail-\d {2}", plain(ln))]
     assert len(excerpt) == 5, "demo output format changed; update the social-card excerpt"
 
-    server, db_url = start_demo_server()
-    try:
-        async with async_playwright() as p:
-            browser = await p.chromium.launch()
-            await shoot(browser, terminal_page(ansi_to_html("\n".join(lines[:cut]).strip("\n")), "scenes 1 and 2 of 4"),
-                        ".stage", OUT / "demo-contest.png", viewport=(900, 800))
-            await shoot(browser, terminal_page(ansi_to_html("\n".join(lines[cut:]).strip("\n")), "scenes 3 and 4 of 4"),
-                        ".stage", OUT / "demo-email.png", viewport=(900, 800))
-            await capture_swagger(browser, db_url)
-            from PIL import Image
+    from PIL import Image
 
-            for name in ("api-overview", "api-email-triage", "api-pending-review", "api-confirm-conflict"):
-                raw = WORK / "raw" / f"{name}.png"
-                css_w = Image.open(raw).size[0] // DPR
-                await shoot(browser, browser_frame(raw, css_w), ".stage", OUT / f"{name}.png", viewport=(1100, 900))
-            await shoot(browser, social_page(ansi_to_html("\n".join(excerpt))), ".card",
-                        OUT / "social-preview.png", omit_background=False, viewport=(1280, 640))
-            await browser.close()
-    finally:
-        server.terminate()
-        server.wait(timeout=10)
+    async with async_playwright() as p:
+        browser = await p.chromium.launch()
+        await shoot(browser, terminal_page(ansi_to_html("\n".join(lines[:cut]).strip("\n")), "scenes 1 and 2 of 4"),
+                    ".stage", OUT / "demo-contest.png", viewport=(900, 800))
+        await shoot(browser, terminal_page(ansi_to_html("\n".join(lines[cut:]).strip("\n")), "scenes 3 and 4 of 4"),
+                    ".stage", OUT / "demo-email.png", viewport=(900, 800))
+
+        for flow in (capture_swagger, capture_dashboard):   # each flow gets a fresh server and database
+            server = start_demo_server()
+            try:
+                await flow(browser)
+            finally:
+                server.terminate()
+                server.wait(timeout=10)
+
+        frames = [(n, f"127.0.0.1:{PORT}/docs", 20) for n in
+                  ("api-overview", "api-email-triage", "api-pending-review", "api-confirm-conflict")]
+        frames += [(n, "localhost:5173", 0) for n in ("dashboard", "dashboard-conflict")]
+        for name, url, pad in frames:
+            raw = WORK / "raw" / f"{name}.png"
+            css_w = Image.open(raw).size[0] // DPR
+            await shoot(browser, browser_frame(raw, css_w, url, pad), ".stage", OUT / f"{name}.png",
+                        viewport=(1400, 900))
+
+        await shoot(browser, social_page(ansi_to_html("\n".join(excerpt))), ".card",
+                    OUT / "social-preview.png", omit_background=False, viewport=(1280, 640))
+        await browser.close()
 
     for png in sorted(OUT.glob("*.png")):
         print(f"  {png.relative_to(ROOT)}  {png.stat().st_size // 1024} KB")
+
 
 if __name__ == "__main__":
     asyncio.run(main())
