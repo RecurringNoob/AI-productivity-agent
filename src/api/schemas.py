@@ -131,5 +131,8 @@ class MetricsResponse(BaseModel):
 
     pending_requires_review: int = Field(description="Actions awaiting user confirmation.")
     pending_expired:         int = Field(description="Actions that expired without confirmation.")
+    pending_confirmed:       int = Field(default=0, description="Actions a human approved and that were applied.")
+    pending_cancelled:       int = Field(default=0, description="Actions a human cancelled (undo).")
+    pending_failed:          int = Field(default=0, description="Approved actions that could not be applied (e.g. slot taken meanwhile).")
     events_total:            int = Field(description="Total calendar events in the DB.")
 

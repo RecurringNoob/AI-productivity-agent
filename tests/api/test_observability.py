@@ -301,3 +301,36 @@ class TestConfigureLogging:
 
         for level in ("DEBUG", "INFO", "WARNING", "ERROR"):
             configure_logging(log_level=level)  # must not raise
+
+
+class TestMetricsOutcomes:
+    """Resolved actions are counted by outcome (the dashboard's Confirmed/Cancelled/Failed tiles)."""
+
+    async def test_outcomes_are_counted(self, obs_client):
+        from datetime import datetime, timezone
+
+        from src.hitl import ActionConflict
+
+        client, hitl = obs_client
+        payload = {
+            "title": "C", "start": datetime(2027, 3, 1, 14, tzinfo=timezone.utc).isoformat(),
+            "end": datetime(2027, 3, 1, 15, tzinfo=timezone.utc).isoformat(), "external_id": None,
+        }
+        ok = await hitl.stage("schedule_event", payload, "ok")
+        no = await hitl.stage("schedule_event", {**payload, "title": "N"}, "cancel me")
+        clash = await hitl.stage("schedule_event", {**payload, "title": "X"}, "will conflict")
+        await hitl.stage("delete_email", {"email_id": "e"}, "still waiting")
+
+        await hitl.confirm(ok, "confirm")
+        await hitl.confirm(no, "undo")
+        try:
+            await hitl.confirm(clash, "confirm")   # overlaps the event confirmed above
+        except ActionConflict:
+            pass
+
+        body = (await client.get("/metrics")).json()
+        assert body["pending_confirmed"] == 1
+        assert body["pending_cancelled"] == 1
+        assert body["pending_failed"] == 1
+        assert body["pending_requires_review"] == 1
+        assert body["events_total"] == 1

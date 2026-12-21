@@ -339,27 +339,23 @@ async def metrics_endpoint(_: Request) -> MetricsResponse:
     Returns counts of:
       - pending_requires_review : HITL actions awaiting user confirmation
       - pending_expired         : HITL actions that timed out without a response
+      - pending_confirmed / pending_cancelled / pending_failed : resolved actions, by outcome
       - events_total            : total calendar events scheduled
     """
     async with get_async_session() as session:
-        r1 = await session.execute(
-            select(func.count(PendingAction.id))
-            .where(PendingAction.status == "REQUIRES_REVIEW")
+        by_status = dict(
+            (await session.execute(
+                select(PendingAction.status, func.count(PendingAction.id)).group_by(PendingAction.status)
+            )).all()
         )
-        pending_requires_review: int = r1.scalar_one()
-
-        r2 = await session.execute(
-            select(func.count(PendingAction.id))
-            .where(PendingAction.status == "EXPIRED")
-        )
-        pending_expired: int = r2.scalar_one()
-
-        r3 = await session.execute(select(func.count(Event.id)))
-        events_total: int = r3.scalar_one()
+        events_total: int = (await session.execute(select(func.count(Event.id)))).scalar_one()
 
     return MetricsResponse(
-        pending_requires_review=pending_requires_review,
-        pending_expired=pending_expired,
+        pending_requires_review=by_status.get("REQUIRES_REVIEW", 0),
+        pending_expired=by_status.get("EXPIRED", 0),
+        pending_confirmed=by_status.get("CONFIRMED", 0),
+        pending_cancelled=by_status.get("CANCELLED", 0),
+        pending_failed=by_status.get("FAILED", 0),
         events_total=events_total,
     )
 
